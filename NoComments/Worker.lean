@@ -978,36 +978,38 @@ def runWorkerPool (selfExe stageDir : System.FilePath) (targets : Array LakeEnv.
   let entryLeanTask? ← match sharedTarget? with
     | some t => some <$> IO.asTask (prepareSharedLeanRunner stageDir t.leanSysroot) Task.Priority.dedicated
     | none => pure none
-  let plans ← buildTier2Plans selfExe targets
-  let (pass1Results, fallbackIdxs) ← runPlanPass selfExe stageDir entryLeanTask? plans targets.size jobs
-  let mut mergedResults := pass1Results
-  if !fallbackIdxs.isEmpty then
-    let fallbackPlans : Array TargetPlan := fallbackIdxs.filterMap fun idx =>
-      if h : idx < targets.size then
-        some {
-          origIdx := idx
-          target := targets[idx]
-          fastPath := false
-          reducedImports? := none
-          droppedNamespaces := #[]
-          hasArtConflict := false
-        }
-      else
-        none
-    let (pass2Results, remainingFallbacks) ←
-      runPlanPass selfExe stageDir entryLeanTask? fallbackPlans targets.size jobs
-    if !remainingFallbacks.isEmpty then
-      throw <| IO.userError "internal error: full-elaboration fallback pass requested repeated fallback"
-    for h : idx in [:targets.size] do
-      if let some a := pass2Results[idx]? |>.join then
-        mergedResults := mergedResults.set! idx (some a)
-  if let some stask := entryLeanTask? then
-    discard <| IO.wait stask
-  let mut out := Array.emptyWithCapacity targets.size
-  for idx in [:targets.size] do
-    match mergedResults[idx]! with
-    | some a => out := out.push a
-    | none => throw <| IO.userError s!"missing worker result for {targets[idx]!.relPath}"
-  return out
+  try
+    let plans ← buildTier2Plans selfExe targets
+    let (pass1Results, fallbackIdxs) ← runPlanPass selfExe stageDir entryLeanTask? plans targets.size jobs
+    let mut mergedResults := pass1Results
+    if !fallbackIdxs.isEmpty then
+      let fallbackPlans : Array TargetPlan := fallbackIdxs.filterMap fun idx =>
+        if h : idx < targets.size then
+          some {
+            origIdx := idx
+            target := targets[idx]
+            fastPath := false
+            reducedImports? := none
+            droppedNamespaces := #[]
+            hasArtConflict := false
+          }
+        else
+          none
+      let (pass2Results, remainingFallbacks) ←
+        runPlanPass selfExe stageDir entryLeanTask? fallbackPlans targets.size jobs
+      if !remainingFallbacks.isEmpty then
+        throw <| IO.userError "internal error: full-elaboration fallback pass requested repeated fallback"
+      for h : idx in [:targets.size] do
+        if let some a := pass2Results[idx]? |>.join then
+          mergedResults := mergedResults.set! idx (some a)
+    let mut out := Array.emptyWithCapacity targets.size
+    for idx in [:targets.size] do
+      match mergedResults[idx]! with
+      | some a => out := out.push a
+      | none => throw <| IO.userError s!"missing worker result for {targets[idx]!.relPath}"
+    return out
+  finally
+    if let some stask := entryLeanTask? then
+      discard <| IO.wait stask
 
 end NoComments.Worker

@@ -634,9 +634,8 @@ private def buildFastPathEnvHooks (env : Lean.Environment) (hasCustomPlugins : B
     | .error _ => pure (sysrootLibDir.normalize.toString ++ System.FilePath.pathSeparator.toString)
   let modCacheRef ← IO.mkRef ({} : Std.HashMap Lean.Name Bool)
   let isSysMod := checkSysrootModule sysrootLibPrefix importArts modCacheRef
-  let mut customTerms : Std.HashSet Lean.SyntaxNodeKind := {}
-  customTerms := customTerms.insert ``Lean.byElab
-  customTerms := customTerms.insert ``Lean.includeStr
+  let customTerms : Std.HashSet Lean.SyntaxNodeKind :=
+    (({} : Std.HashSet Lean.SyntaxNodeKind).insert ``Lean.byElab).insert ``Lean.includeStr
   let (customTerms, hasCustomTermOnCore) ← collectCustomElabTable env isSysMod
     (Lean.Elab.Term.termElabAttribute.ext.getState env).table customTerms
   if hasCustomTermOnCore then
@@ -662,8 +661,8 @@ private def buildFastPathEnvHooks (env : Lean.Environment) (hasCustomPlugins : B
     (Lean.Elab.Term.Quotation.precheckAttribute.ext.getState env).table customTerms
   if hasCustomPrecheckOnCore then
     return { fastPathSafe := false }
-  let mut customTacs : Std.HashSet Lean.SyntaxNodeKind := {}
-  customTacs := customTacs.insert ``Lean.Parser.Tactic.runTac
+  let customTacs : Std.HashSet Lean.SyntaxNodeKind :=
+    ({} : Std.HashSet Lean.SyntaxNodeKind).insert ``Lean.Parser.Tactic.runTac
   let (customTacs, tacOnCore) ← collectCustomElabTable env isSysMod
     (Lean.Elab.Tactic.tacticElabAttribute.ext.getState env).table customTacs
     (ignoreCore := (· == ``Lean.calcTactic))
@@ -1750,12 +1749,15 @@ private structure PrefixCacheEntry where
   privateBytes : Nat
   totalBytes : Nat
 
+private structure LastEnvCache where
+  key : HeaderCacheKey
+  env : Lean.Environment
+  artChecks : Array (Lean.Name × Option (Array (Array System.FilePath)))
+  hooks : FastPathEnvHooks
+
 private structure BoundWorkerState where
   procKey : ProcessRuntimeKey
-  lastKey : HeaderCacheKey
-  lastEnv : Lean.Environment
-  lastArtChecks : Array (Lean.Name × Option (Array (Array System.FilePath)))
-  lastHooks : FastPathEnvHooks
+  lastEnv? : Option LastEnvCache
   prefixes : Array PrefixCacheEntry
   runtimeOnlyMods : Std.HashSet Lean.Name
 
@@ -1883,10 +1885,10 @@ private inductive ImportCacheResult where
   | retryFresh
 
 private def importWithPrefixCache (imports : Array Lean.Import) (isModule : Bool)
-    (opts : Lean.Options) (plugins : Array Lean.Plugin)
+    (opts : Lean.Options)
     (arts : Lean.NameMap Lean.ImportArtifacts) (prefixes : Array PrefixCacheEntry)
     (cachePrefixLens : Array Nat) (allowCaching : Bool)
-    (runtimeOnlyMods : Std.HashSet Lean.Name) :
+    (runtimeOnlyRef : IO.Ref (Std.HashSet Lean.Name)) :
     IO ImportCacheResult := do
   for imp in imports do
     if imp.module matches .anonymous then
@@ -1905,9 +1907,9 @@ private def importWithPrefixCache (imports : Array Lean.Import) (isModule : Bool
   let stepLens :=
     if allowCaching then normalizePrefixLens cachePrefixLens initIdx imports.size
     else #[]
+  let runtimeOnlyMods ← runtimeOnlyRef.get
   enableInitializers
   Lean.withImporting do
-    plugins.forM fun { path, initFn? } => Lean.loadPlugin path initFn?
     let mut curIdx := initIdx
     let mut curState := initState
     let mut newEntries : Array PrefixCacheEntry := #[]
@@ -1932,8 +1934,18 @@ private def importWithPrefixCache (imports : Array Lean.Import) (isModule : Bool
         sFinal imports opts 0
       if hasRuntimeToComptimeUpgrade isModule inServer preEnv runtimeOnlyMods then
         return .retryFresh
-    let env ← Lean.finalizeImport (leakEnv := false) (loadExts := true) (level := level)
-      sFinal imports opts 0
+    let env ← try
+      Lean.finalizeImport (leakEnv := false) (loadExts := true) (level := level)
+        sFinal imports opts 0
+    catch err =>
+      if isModule && !inServer then
+        match ← (Lean.finalizeImport (leakEnv := false) (loadExts := false) (level := level)
+            sFinal imports opts 0).toBaseIO with
+        | .ok preEnv =>
+          runtimeOnlyRef.modify (recordRuntimeOnlyMods isModule inServer preEnv)
+        | .error _ => pure ()
+      throw err
+    runtimeOnlyRef.modify (recordRuntimeOnlyMods isModule inServer env)
     if allowCaching && cachePrefixLens.contains imports.size && curIdx < imports.size then
       newEntries := newEntries.push (mkPrefixEntry level imports sFinal env arts)
     let totalPrivBytes := envPrivateBytes env
@@ -1957,53 +1969,61 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
     (filteredPlugins : Array Lean.Plugin) (cacheKey : HeaderCacheKey)
     (cachePrefixLens : Array Nat) (binding : WorkerBinding) :
     IO LoadBaseResult := do
-  let inServer := Lean.Elab.inServer.get opts
   let hasCustomPlugins := !filteredPlugins.isEmpty
   match binding with
   | .bound st =>
     if st.procKey != cacheKey.procKey then
       throw <| IO.userError s!"worker process is bound to a different runtime environment; refusing to reuse worker for {req.relPath}"
-    if st.lastKey == cacheKey && matchesArtChecks req.setup.importArts st.lastArtChecks then
-      return {
-        env := st.lastEnv
-        hooks := st.lastHooks
-        headerMsgs
-        nextBinding := .bound st
-        deltaPrivateBytes := 0
-        deltaTotalBytes := 0
-        reusedEnv := true
-        retryFresh := false
-      }
+    if let some last := st.lastEnv? then
+      if last.key == cacheKey && matchesArtChecks req.setup.importArts last.artChecks then
+        return {
+          env := last.env
+          hooks := last.hooks
+          headerMsgs
+          nextBinding := .bound st
+          deltaPrivateBytes := 0
+          deltaTotalBytes := 0
+          reusedEnv := true
+          retryFresh := false
+        }
     let boundProcKey := st.procKey
     let prefixes := st.prefixes
-    let runtimeOnlyMods := st.runtimeOnlyMods
+    let runtimeOnlyRef ← IO.mkRef st.runtimeOnlyMods
     try
-      match ← importWithPrefixCache imports isModule opts #[] req.setup.importArts prefixes
-          cachePrefixLens true runtimeOnlyMods with
+      match ← importWithPrefixCache imports isModule opts req.setup.importArts prefixes
+          cachePrefixLens true runtimeOnlyRef with
       | .retryFresh =>
         let emptyEnv ← Lean.mkEmptyEnvironment
+        let curRuntimeOnly ← runtimeOnlyRef.get
         return {
           env := emptyEnv
           hooks := {}
           headerMsgs
-          nextBinding := .unbound
+          nextBinding := .bound {
+            procKey := boundProcKey
+            lastEnv? := none
+            prefixes
+            runtimeOnlyMods := curRuntimeOnly
+          }
           deltaPrivateBytes := 0
           deltaTotalBytes := 0
           reusedEnv := false
           retryFresh := true
         }
       | .loaded nextEnv nextPrefixes deltaPrivBytes deltaTotalBytes =>
-        let nextRuntimeOnly := recordRuntimeOnlyMods isModule inServer nextEnv runtimeOnlyMods
+        let nextRuntimeOnly ← runtimeOnlyRef.get
         let sysroot ←
           if req.leanSysroot != "" then pure (System.FilePath.mk req.leanSysroot)
           else Lean.findSysroot
         let hooks ← buildFastPathEnvHooks nextEnv hasCustomPlugins sysroot req.setup.importArts
         let nextState : BoundWorkerState := {
           procKey := boundProcKey
-          lastKey := cacheKey
-          lastEnv := nextEnv
-          lastArtChecks := mkEnvArtChecks nextEnv req.setup.importArts
-          lastHooks := hooks
+          lastEnv? := some {
+            key := cacheKey
+            env := nextEnv
+            artChecks := mkEnvArtChecks nextEnv req.setup.importArts
+            hooks
+          }
           prefixes := nextPrefixes
           runtimeOnlyMods := nextRuntimeOnly
         }
@@ -2021,11 +2041,17 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
       let emptyEnv ← Lean.mkEmptyEnvironment
       let pos := inputCtx.fileMap.toPosition headerPos
       let msgs := headerMsgs.add { fileName := inputCtx.fileName, data := toString e, pos }
+      let curRuntimeOnly ← runtimeOnlyRef.get
       return {
         env := emptyEnv
         hooks := {}
         headerMsgs := msgs
-        nextBinding := .unbound
+        nextBinding := .bound {
+          procKey := boundProcKey
+          lastEnv? := none
+          prefixes
+          runtimeOnlyMods := curRuntimeOnly
+        }
         deltaPrivateBytes := 0
         deltaTotalBytes := 0
         reusedEnv := false
@@ -2045,23 +2071,31 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
       unless loadedDynlibs.contains key do
         Lean.loadDynlib dynlib
         loadedDynlibs := loadedDynlibs.insert key
+    enableInitializers
+    unless filteredPlugins.isEmpty do
+      Lean.withImporting do
+        filteredPlugins.forM fun { path, initFn? } => Lean.loadPlugin path initFn?
+    let runtimeOnlyRef ← IO.mkRef ({} : Std.HashSet Lean.Name)
     try
-      match ← importWithPrefixCache imports isModule opts filteredPlugins req.setup.importArts #[]
-          cachePrefixLens isLoop {} with
+      match ← importWithPrefixCache imports isModule opts req.setup.importArts #[]
+          cachePrefixLens isLoop runtimeOnlyRef with
       | .retryFresh =>
         throw <| IO.userError "internal error: unexpected fresh retry on unbound worker"
       | .loaded env nextPrefixes deltaPrivBytes deltaTotalBytes =>
+        let curRuntimeOnly ← runtimeOnlyRef.get
         let hooks ← buildFastPathEnvHooks env hasCustomPlugins sysroot req.setup.importArts
         let nextBinding :=
           if isLoop then
             .bound {
               procKey := cacheKey.procKey
-              lastKey := cacheKey
-              lastEnv := env
-              lastArtChecks := mkEnvArtChecks env req.setup.importArts
-              lastHooks := hooks
+              lastEnv? := some {
+                key := cacheKey
+                env
+                artChecks := mkEnvArtChecks env req.setup.importArts
+                hooks
+              }
               prefixes := nextPrefixes
-              runtimeOnlyMods := recordRuntimeOnlyMods isModule inServer env {}
+              runtimeOnlyMods := curRuntimeOnly
             }
           else
             .oneShot
@@ -2079,11 +2113,22 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
       let env ← Lean.mkEmptyEnvironment
       let pos := inputCtx.fileMap.toPosition headerPos
       let msgs := headerMsgs.add { fileName := inputCtx.fileName, data := toString e, pos }
+      let curRuntimeOnly ← runtimeOnlyRef.get
+      let nextBinding :=
+        if isLoop then
+          .bound {
+            procKey := cacheKey.procKey
+            lastEnv? := none
+            prefixes := #[]
+            runtimeOnlyMods := curRuntimeOnly
+          }
+        else
+          .oneShot
       return {
         env
         hooks := {}
         headerMsgs := msgs
-        nextBinding := .unbound
+        nextBinding
         deltaPrivateBytes := 0
         deltaTotalBytes := 0
         reusedEnv := false
@@ -2159,7 +2204,7 @@ private def analyzeTargetWithState
   if loaded.retryFresh then
     return {
       comments := #[]
-      nextBinding := .unbound
+      nextBinding := loaded.nextBinding
       deltaPrivateBytes := 0
       deltaTotalBytes := 0
       reusedEnv := false
@@ -2437,12 +2482,23 @@ private structure ScannedModMeta where
 private def opaqueExtNameSet : Std.HashSet Lean.Name :=
   [
     Lean.Parser.parserExtension.ext.name,
+    Lean.aliasExtension.name,
     Lean.regularInitAttr.ext.name,
     Lean.builtinInitAttr.ext.name,
     Lean.Elab.macroAttribute.ext.ext.name,
     Lean.Elab.Command.commandElabAttribute.ext.ext.name,
+    Lean.Elab.Command.inductiveElabAttr.ext.ext.name,
     Lean.Elab.Term.termElabAttribute.ext.ext.name,
-    Lean.Elab.Tactic.tacticElabAttribute.ext.ext.name
+    Lean.Elab.Do.doElemElabAttribute.ext.ext.name,
+    Lean.Elab.Do.controlInfoElemAttribute.ext.ext.name,
+    Lean.Elab.Term.Quotation.precheckAttribute.ext.ext.name,
+    Lean.Elab.Tactic.tacticElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Grind.grindTacElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Try.tryTacticElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Grind.symSimprocElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Grind.symDischargerElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Grind.symDSimprocElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Try.trySuggestionExtension.ext.name
   ].foldl (init := {}) (·.insert ·)
 
 private def isParserTypedConst (ci : Lean.ConstantInfo) : Bool :=
@@ -2537,8 +2593,7 @@ private def readScannedModMeta (modName : Lean.Name) (inServer : Bool)
         let irParts ← Lean.readModuleDataParts irFiles
         for (md, _) in irParts do
           for (extName, arr) in md.entries do
-            if !arr.isEmpty &&
-                (extName == Lean.regularInitAttr.ext.name || extName == Lean.builtinInitAttr.ext.name) then
+            if !arr.isEmpty && opaqueExtNameSet.contains extName then
               transparent := false
               break
           if !transparent then
