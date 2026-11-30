@@ -739,12 +739,23 @@ private def hasInstNameComponent : Lean.Name → Bool
   | .str p s => s.startsWith "inst" || hasInstNameComponent p
   | .num p _ => hasInstNameComponent p
 
+private def hasAncestorPrefix (prefixes : Std.HashSet Lean.Name) : Lean.Name → Bool
+  | .anonymous => false
+  | n@(.str p _) => prefixes.contains n || hasAncestorPrefix prefixes p
+  | n@(.num p _) => prefixes.contains n || hasAncestorPrefix prefixes p
+
 private structure FastLocalState where
   skippedAnyDecl : Bool := false
   localSkippedNs : Std.HashSet Lean.Name := {}
+  skippedDeclPrefixes : Std.HashSet Lean.Name := {}
   hasSkippedGeneratedInst : Bool := false
   droppedOpenedIdents : Std.HashSet Lean.Name := {}
   deriving Inhabited
+
+private def isPotentialLocalSkippedNs (localSt : FastLocalState) (cand : Lean.Name) : Bool :=
+  localSt.localSkippedNs.contains cand ||
+  hasAncestorPrefix localSt.skippedDeclPrefixes cand ||
+  (localSt.hasSkippedGeneratedInst && hasInstNameComponent cand)
 
 private def resolveScopeDepth? (isNs : Lean.Name → Bool) (n currNs : Lean.Name) :
     Option (Lean.Name × Nat) :=
@@ -784,9 +795,9 @@ private def resolveFullNamespace (env : Lean.Environment) (dropped : Std.HashSet
 
 private def hitsLocalSkipped (localSt : FastLocalState) (currNs : Lean.Name)
     (openDecls : List Lean.OpenDecl) (id : Lean.Name) : Bool :=
-  (resolveScopeDepth? localSt.localSkippedNs.contains id currNs).isSome ||
-  !(resolveNameSetUsingOpenDecls localSt.localSkippedNs.contains id openDecls).isEmpty ||
-  (localSt.hasSkippedGeneratedInst && hasInstNameComponent id)
+  let isPot := isPotentialLocalSkippedNs localSt
+  (resolveScopeDepth? isPot id currNs).isSome ||
+  !(resolveNameSetUsingOpenDecls isPot id openDecls).isEmpty
 
 private def isClosedSyntaxInertDerivingClass (clsStx : Lean.Syntax)
     (env : Lean.Environment) (opts : Lean.Options) (currNs : Lean.Name)
@@ -801,8 +812,7 @@ private def isClosedSyntaxInertDerivingClass (clsStx : Lean.Syntax)
     let rawId := clsStx[1].getId.eraseMacroScopes
     if droppedOpenedIdents.contains rawId then
       false
-    else if (resolveScopeDepth? localSt.localSkippedNs.contains rawId currNs).isSome ||
-        !(resolveNameSetUsingOpenDecls localSt.localSkippedNs.contains rawId openDecls).isEmpty then
+    else if hitsLocalSkipped localSt currNs openDecls rawId then
       false
     else if (resolveScopeDepth? dropped.contains rawId currNs).isSome ||
         !(resolveNameSetUsingOpenDecls dropped.contains rawId openDecls).isEmpty then
@@ -1254,27 +1264,10 @@ private partial def isClosedSyntaxInertInCmd (cmd : Lean.Syntax)
   else
     false
 
-private partial def collectDeclAuxNs (stx : Lean.Syntax) (parentFull : Lean.Name)
-    (st : FastLocalState) : FastLocalState :=
-  match stx with
+private partial def hasDerivingClass : Lean.Syntax → Bool
   | .node _ k args =>
-    let st :=
-      if k == ``Lean.Parser.Command.derivingClass then
-        { st with hasSkippedGeneratedInst := true }
-      else if k == ``Lean.Parser.Term.letRecDecl then
-        if args.size >= 3 && args[2]!.getNumArgs >= 1 then
-          let inner := args[2]!
-          if inner.getNumArgs >= 1 && inner[0]!.isIdent then
-            let id := inner[0]!.getId.eraseMacroScopes
-            { st with localSkippedNs := insertNamePrefixes st.localSkippedNs (parentFull ++ id) }
-          else
-            st
-        else
-          st
-      else
-        st
-    args.foldl (init := st) fun acc a => collectDeclAuxNs a parentFull acc
-  | _ => st
+    k == ``Lean.Parser.Command.derivingClass || args.any hasDerivingClass
+  | _ => false
 
 private partial def recordSkippedCmdNamespaces (cmd : Lean.Syntax) (currNs : Lean.Name)
     (st : FastLocalState) : FastLocalState :=
@@ -1300,8 +1293,12 @@ private partial def recordSkippedCmdNamespaces (cmd : Lean.Syntax) (currNs : Lea
       let fullName :=
         if (`_root_).isPrefixOf cleanId then cleanId.replacePrefix `_root_ .anonymous
         else currNs ++ cleanId
-      let st := { st with localSkippedNs := insertNamePrefixes st.localSkippedNs fullName }
-      collectDeclAuxNs decl fullName st
+      {
+        st with
+        localSkippedNs := insertNamePrefixes st.localSkippedNs fullName
+        skippedDeclPrefixes := st.skippedDeclPrefixes.insert fullName
+        hasSkippedGeneratedInst := st.hasSkippedGeneratedInst || hasDerivingClass decl
+      }
     else if dk == ``Lean.Parser.Command.«instance» then
       if decl.getNumArgs >= 4 && !decl[3].isNone then
         let (rawId, _) := Lean.Elab.expandDeclIdCore decl[3][0]
@@ -1309,14 +1306,21 @@ private partial def recordSkippedCmdNamespaces (cmd : Lean.Syntax) (currNs : Lea
         let fullName :=
           if (`_root_).isPrefixOf cleanId then cleanId.replacePrefix `_root_ .anonymous
           else currNs ++ cleanId
-        let st := { st with localSkippedNs := insertNamePrefixes st.localSkippedNs fullName }
-        collectDeclAuxNs decl fullName st
+        {
+          st with
+          localSkippedNs := insertNamePrefixes st.localSkippedNs fullName
+          skippedDeclPrefixes := st.skippedDeclPrefixes.insert fullName
+          hasSkippedGeneratedInst := st.hasSkippedGeneratedInst || hasDerivingClass decl
+        }
       else
         { st with hasSkippedGeneratedInst := true }
     else if dk == ``Lean.Parser.Command.«example» then
       let exName := currNs ++ `_example
-      let st := { st with localSkippedNs := insertNamePrefixes st.localSkippedNs exName }
-      collectDeclAuxNs decl exName st
+      {
+        st with
+        localSkippedNs := insertNamePrefixes st.localSkippedNs exName
+        skippedDeclPrefixes := st.skippedDeclPrefixes.insert exName
+      }
     else
       st
   else
