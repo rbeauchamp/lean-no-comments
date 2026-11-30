@@ -410,6 +410,8 @@ def main (args : List String) : IO UInt32 := do
       Worker.runWorkerMode
     | ["--worker-loop"] =>
       Worker.runWorkerLoopMode
+    | ["--scan-oleans"] =>
+      Runner.runScanOLeansMode
     | _ =>
       runUserCli args
     return 0
