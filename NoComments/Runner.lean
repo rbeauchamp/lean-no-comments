@@ -500,14 +500,26 @@ private def normalizePrefixLens (lens : Array Nat) (minExclusive maxExclusive : 
       out := out.push k
   return out
 
-private def importWithPrefixCache (imports : Array Lean.Import) (opts : Lean.Options)
-    (level : Lean.OLeanLevel) (plugins : Array Lean.Plugin)
+private inductive ImportCacheResult where
+  | loaded (env : Lean.Environment) (prefixes : Array PrefixCacheEntry)
+      (deltaPrivateBytes deltaTotalBytes : Nat)
+  | retryFresh
+
+private def importWithPrefixCache (imports : Array Lean.Import) (isModule : Bool)
+    (opts : Lean.Options) (plugins : Array Lean.Plugin)
     (arts : Lean.NameMap Lean.ImportArtifacts) (prefixes : Array PrefixCacheEntry)
-    (cachePrefixLens : Array Nat) (allowCaching : Bool) :
-    IO (Lean.Environment × Array PrefixCacheEntry × Nat × Nat) := do
+    (cachePrefixLens : Array Nat) (allowCaching : Bool)
+    (runtimeOnlyMods : Std.HashSet Lean.Name) :
+    IO ImportCacheResult := do
   for imp in imports do
     if imp.module matches .anonymous then
       throw <| IO.userError "import failed, trying to import module with anonymous name"
+  let inServer := Lean.Elab.inServer.get opts
+  let level : Lean.OLeanLevel :=
+    if isModule then
+      if inServer then .server else .exported
+    else
+      .private
   let best? := if allowCaching then findBestPrefix prefixes level imports arts else none
   let initIdx := best?.map (·.imports.size) |>.getD 0
   let initState : Lean.ImportState := best?.map (·.state) |>.getD default
@@ -538,6 +550,11 @@ private def importWithPrefixCache (imports : Array Lean.Import) (opts : Lean.Opt
         pure s
       else
         pure curState
+    if !runtimeOnlyMods.isEmpty then
+      let preEnv ← Lean.finalizeImport (leakEnv := false) (loadExts := false) (level := level)
+        sFinal imports opts 0
+      if hasRuntimeToComptimeUpgrade isModule inServer preEnv runtimeOnlyMods then
+        return .retryFresh
     let env ← Lean.finalizeImport (leakEnv := false) (loadExts := true) (level := level)
       sFinal imports opts 0
     if allowCaching && cachePrefixLens.contains imports.size && curIdx < imports.size then
@@ -545,7 +562,7 @@ private def importWithPrefixCache (imports : Array Lean.Import) (opts : Lean.Opt
     let totalPrivBytes := envPrivateBytes env
     let deltaPrivBytes := totalPrivBytes - basePrivateBytes
     let deltaTotalBytes := envTotalBytes env - baseTotalBytes
-    return (env, insertPrefixEntries prefixes newEntries, deltaPrivBytes, deltaTotalBytes)
+    return .loaded env (insertPrefixEntries prefixes newEntries) deltaPrivBytes deltaTotalBytes
 
 private structure LoadBaseResult where
   env : Lean.Environment
@@ -563,11 +580,6 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
     (cachePrefixLens : Array Nat) (binding : WorkerBinding) :
     IO LoadBaseResult := do
   let inServer := Lean.Elab.inServer.get opts
-  let level : Lean.OLeanLevel :=
-    if isModule then
-      if inServer then .server else .exported
-    else
-      .private
   match binding with
   | .bound st =>
     if st.procKey != cacheKey.procKey then
@@ -586,9 +598,9 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
     let prefixes := st.prefixes
     let runtimeOnlyMods := st.runtimeOnlyMods
     try
-      let (nextEnv, nextPrefixes, deltaPrivBytes, deltaTotalBytes) ←
-        importWithPrefixCache imports opts level #[] req.setup.importArts prefixes cachePrefixLens true
-      if hasRuntimeToComptimeUpgrade isModule inServer nextEnv runtimeOnlyMods then
+      match ← importWithPrefixCache imports isModule opts #[] req.setup.importArts prefixes
+          cachePrefixLens true runtimeOnlyMods with
+      | .retryFresh =>
         let emptyEnv ← Lean.mkEmptyEnvironment
         return {
           env := emptyEnv
@@ -599,23 +611,24 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
           reusedEnv := false
           retryFresh := true
         }
-      let nextRuntimeOnly := recordRuntimeOnlyMods isModule inServer nextEnv runtimeOnlyMods
-      let nextState : BoundWorkerState := {
-        procKey := boundProcKey
-        lastKey := cacheKey
-        lastEnv := nextEnv
-        prefixes := nextPrefixes
-        runtimeOnlyMods := nextRuntimeOnly
-      }
-      return {
-        env := nextEnv
-        headerMsgs
-        nextBinding := .bound nextState
-        deltaPrivateBytes := deltaPrivBytes
-        deltaTotalBytes
-        reusedEnv := false
-        retryFresh := false
-      }
+      | .loaded nextEnv nextPrefixes deltaPrivBytes deltaTotalBytes =>
+        let nextRuntimeOnly := recordRuntimeOnlyMods isModule inServer nextEnv runtimeOnlyMods
+        let nextState : BoundWorkerState := {
+          procKey := boundProcKey
+          lastKey := cacheKey
+          lastEnv := nextEnv
+          prefixes := nextPrefixes
+          runtimeOnlyMods := nextRuntimeOnly
+        }
+        return {
+          env := nextEnv
+          headerMsgs
+          nextBinding := .bound nextState
+          deltaPrivateBytes := deltaPrivBytes
+          deltaTotalBytes
+          reusedEnv := false
+          retryFresh := false
+        }
     catch e =>
       let emptyEnv ← Lean.mkEmptyEnvironment
       let pos := inputCtx.fileMap.toPosition headerPos
@@ -644,29 +657,31 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
         Lean.loadDynlib dynlib
         loadedDynlibs := loadedDynlibs.insert key
     try
-      let (env, nextPrefixes, deltaPrivBytes, deltaTotalBytes) ←
-        importWithPrefixCache imports opts level filteredPlugins req.setup.importArts #[]
-          cachePrefixLens isLoop
-      let nextBinding :=
-        if isLoop then
-          .bound {
-            procKey := cacheKey.procKey
-            lastKey := cacheKey
-            lastEnv := env
-            prefixes := nextPrefixes
-            runtimeOnlyMods := recordRuntimeOnlyMods isModule inServer env {}
-          }
-        else
-          .oneShot
-      return {
-        env
-        headerMsgs
-        nextBinding
-        deltaPrivateBytes := deltaPrivBytes
-        deltaTotalBytes
-        reusedEnv := false
-        retryFresh := false
-      }
+      match ← importWithPrefixCache imports isModule opts filteredPlugins req.setup.importArts #[]
+          cachePrefixLens isLoop {} with
+      | .retryFresh =>
+        throw <| IO.userError "internal error: unexpected fresh retry on unbound worker"
+      | .loaded env nextPrefixes deltaPrivBytes deltaTotalBytes =>
+        let nextBinding :=
+          if isLoop then
+            .bound {
+              procKey := cacheKey.procKey
+              lastKey := cacheKey
+              lastEnv := env
+              prefixes := nextPrefixes
+              runtimeOnlyMods := recordRuntimeOnlyMods isModule inServer env {}
+            }
+          else
+            .oneShot
+        return {
+          env
+          headerMsgs
+          nextBinding
+          deltaPrivateBytes := deltaPrivBytes
+          deltaTotalBytes
+          reusedEnv := false
+          retryFresh := false
+        }
     catch e =>
       let env ← Lean.mkEmptyEnvironment
       let pos := inputCtx.fileMap.toPosition headerPos
