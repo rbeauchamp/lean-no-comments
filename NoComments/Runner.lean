@@ -511,7 +511,12 @@ private def fastPathCommandsUnhooked (env : Lean.Environment) : Bool :=
     ``Lean.Parser.Command.moduleDoc,
     ``Lean.Parser.Command.«open»,
     ``Lean.Parser.Command.«set_option»,
-    ``Lean.Parser.Command.«universe»
+    ``Lean.Parser.Command.«universe»,
+    ``Lean.Parser.Command.«namespace»,
+    ``Lean.Parser.Command.«section»,
+    ``Lean.Parser.Command.«end»,
+    ``Lean.Parser.Command.eoi,
+    ``Lean.Parser.Command.exit
   ]
   checkedKinds.all fun k =>
     onlyLeanElabBuiltinEntries (Lean.Elab.macroAttribute.getEntries env k) &&
@@ -566,7 +571,16 @@ private def isSysrootMacroEntry (env : Lean.Environment)
 private def isCoreSyntaxKindM (env : Lean.Environment)
     (isSysMod : Lean.Name → IO Bool) (k : Lean.SyntaxNodeKind) : IO Bool := do
   if (Lean.Elab.Term.termElabAttribute.getEntries env k).any (·.isBuiltin) ||
-      (Lean.Elab.Tactic.tacticElabAttribute.getEntries env k).any (·.isBuiltin) then
+      (Lean.Elab.Tactic.tacticElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Command.inductiveElabAttr.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Do.doElemElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Do.controlInfoElemAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Grind.grindTacElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Try.tryTacticElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Grind.symSimprocElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Grind.symDischargerElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Grind.symDSimprocElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Term.Quotation.precheckAttribute.getEntries env k).any (·.isBuiltin) then
     return true
   let macroEntries := Lean.Elab.macroAttribute.getEntries env k
   for e in macroEntries do
@@ -575,6 +589,27 @@ private def isCoreSyntaxKindM (env : Lean.Environment)
   match moduleOfName? env k with
   | some m => isSysMod m
   | none => return true
+
+private def collectCustomElabTable {γ : Type} (env : Lean.Environment)
+    (isSysMod : Lean.Name → IO Bool)
+    (tbl : Lean.KeyedDeclsAttribute.Table γ)
+    (initKinds : Std.HashSet Lean.SyntaxNodeKind)
+    (extraCore : Lean.SyntaxNodeKind → Bool := fun _ => false)
+    (ignoreCore : Lean.SyntaxNodeKind → Bool := fun _ => false) :
+    IO (Std.HashSet Lean.SyntaxNodeKind × Bool) := do
+  let mut kinds := initKinds
+  let mut hasOnCore := false
+  for (k, es) in tbl.toList do
+    let mut hasCustom := false
+    for e in es do
+      if !(← isSysrootMacroEntry env isSysMod e) then
+        hasCustom := true
+        break
+    if hasCustom then
+      kinds := kinds.insert k
+      if !ignoreCore k && (extraCore k || es.any (·.isBuiltin) || (← isCoreSyntaxKindM env isSysMod k)) then
+        hasOnCore := true
+  return (kinds, hasOnCore)
 
 private structure FastPathEnvHooks where
   fastPathSafe : Bool := false
@@ -599,38 +634,68 @@ private def buildFastPathEnvHooks (env : Lean.Environment) (hasCustomPlugins : B
     | .error _ => pure (sysrootLibDir.normalize.toString ++ System.FilePath.pathSeparator.toString)
   let modCacheRef ← IO.mkRef ({} : Std.HashMap Lean.Name Bool)
   let isSysMod := checkSysrootModule sysrootLibPrefix importArts modCacheRef
-  let termTbl := (Lean.Elab.Term.termElabAttribute.ext.getState env).table
-  let tacTbl := (Lean.Elab.Tactic.tacticElabAttribute.ext.getState env).table
-  let macroTbl := (Lean.Elab.macroAttribute.ext.getState env).table
   let mut customTerms : Std.HashSet Lean.SyntaxNodeKind := {}
   customTerms := customTerms.insert ``Lean.byElab
   customTerms := customTerms.insert ``Lean.includeStr
-  let mut hasCustomTermOnCore := false
-  for (k, es) in termTbl.toList do
-    let mut hasCustom := false
-    for e in es do
-      if !(← isSysrootMacroEntry env isSysMod e) then
-        hasCustom := true
-        break
-    if hasCustom then
-      customTerms := customTerms.insert k
-      if ← isCoreSyntaxKindM env isSysMod k then
-        hasCustomTermOnCore := true
+  let (customTerms, hasCustomTermOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Term.termElabAttribute.ext.getState env).table customTerms
   if hasCustomTermOnCore then
+    return { fastPathSafe := false }
+  let isIndCore (k : Lean.SyntaxNodeKind) : Bool :=
+    k == ``Lean.Parser.Command.«inductive» ||
+    k == ``Lean.Parser.Command.«coinductive» ||
+    k == ``Lean.Parser.Command.classInductive ||
+    k == ``Lean.Parser.Command.«structure»
+  let (customTerms, hasCustomIndOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Command.inductiveElabAttr.ext.getState env).table customTerms (extraCore := isIndCore)
+  if hasCustomIndOnCore then
+    return { fastPathSafe := false }
+  let (customTerms, hasCustomDoOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Do.doElemElabAttribute.ext.getState env).table customTerms
+  if hasCustomDoOnCore then
+    return { fastPathSafe := false }
+  let (customTerms, hasCustomDoCtrlOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Do.controlInfoElemAttribute.ext.getState env).table customTerms
+  if hasCustomDoCtrlOnCore then
+    return { fastPathSafe := false }
+  let (customTerms, hasCustomPrecheckOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Term.Quotation.precheckAttribute.ext.getState env).table customTerms
+  if hasCustomPrecheckOnCore then
     return { fastPathSafe := false }
   let mut customTacs : Std.HashSet Lean.SyntaxNodeKind := {}
   customTacs := customTacs.insert ``Lean.Parser.Tactic.runTac
-  let mut hasCustomTacticOnCoreKind := false
-  for (k, es) in tacTbl.toList do
-    let mut hasCustom := false
-    for e in es do
-      if !(← isSysrootMacroEntry env isSysMod e) then
-        hasCustom := true
-        break
-    if hasCustom then
-      customTacs := customTacs.insert k
-      if (← isCoreSyntaxKindM env isSysMod k) && k != ``Lean.calcTactic then
-        hasCustomTacticOnCoreKind := true
+  let (customTacs, tacOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Tactic.tacticElabAttribute.ext.getState env).table customTacs
+    (ignoreCore := (· == ``Lean.calcTactic))
+  let mut hasCustomTacticOnCoreKind := tacOnCore
+  let (customTacs, hasCustomGrindOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Tactic.Grind.grindTacElabAttribute.ext.getState env).table customTacs
+  if hasCustomGrindOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, hasCustomTryOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Tactic.Try.tryTacticElabAttribute.ext.getState env).table customTacs
+  if hasCustomTryOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, hasCustomSymSimpOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Tactic.Grind.symSimprocElabAttribute.ext.getState env).table customTacs
+  if hasCustomSymSimpOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, hasCustomSymDischOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Tactic.Grind.symDischargerElabAttribute.ext.getState env).table customTacs
+  if hasCustomSymDischOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, hasCustomSymDSimpOnCore) ← collectCustomElabTable env isSysMod
+    (Lean.Elab.Tactic.Grind.symDSimprocElabAttribute.ext.getState env).table customTacs
+  if hasCustomSymDSimpOnCore then
+    return { fastPathSafe := false }
+  for e in Lean.Elab.Tactic.Try.trySuggestionExtension.getState env do
+    let isSys ← match moduleOfName? env e.name with
+      | some m => isSysMod m
+      | none => pure false
+    if !isSys then
+      hasCustomTacticOnCoreKind := true
+      break
+  let macroTbl := (Lean.Elab.macroAttribute.ext.getState env).table
   let mut customMacros : Std.HashSet Lean.SyntaxNodeKind := {}
   let mut customMacrosOnCore : Std.HashSet Lean.SyntaxNodeKind := {}
   let mut sysrootMacroDecls : Std.HashSet Lean.Name := {}
@@ -645,6 +710,10 @@ private def buildFastPathEnvHooks (env : Lean.Environment) (hasCustomPlugins : B
       customMacros := customMacros.insert k
       if ← isCoreSyntaxKindM env isSysMod k then
         customMacrosOnCore := customMacrosOnCore.insert k
+  if customMacros.contains Lean.identKind ||
+      customMacros.contains Lean.choiceKind ||
+      customMacros.contains Lean.nullKind then
+    return { fastPathSafe := false }
   let mut coreMacros : Std.HashSet Lean.SyntaxNodeKind := {}
   if !customMacrosOnCore.isEmpty then
     for (k, es) in macroTbl.toList do
@@ -848,7 +917,24 @@ private def isPlainMarkdownModuleDoc (cmd : Lean.Syntax) : Bool :=
     cmd.getNumArgs >= 2 &&
     cmd[1].getKind == ``Lean.Parser.Command.commentBody
 
-private def checkOpenDeclInScope (env : Lean.Environment) (currNs : Lean.Name)
+private def resolveOpenExplicitTarget? (env : Lean.Environment) (opts : Lean.Options)
+    (nss : List Lean.Name) (fromId : Lean.Name) : Option Lean.Name := Id.run do
+  let mut hits : Array Lean.Name := #[]
+  for ns in nss do
+    let candidate := ns ++ fromId
+    if env.contains candidate then
+      hits := hits.push candidate
+    else
+      match Lean.ResolveName.resolveGlobalName env opts .anonymous [] candidate with
+      | [(target, [])] => hits := hits.push target
+      | _ => pure ()
+  if hits.size == 1 then
+    hits[0]?
+  else
+    none
+
+private def checkOpenDeclInScope (env : Lean.Environment) (opts : Lean.Options)
+    (currNs : Lean.Name)
     (parsedOpen trueOpen : List Lean.OpenDecl) (dropped : Std.HashSet Lean.Name)
     (localSt : FastLocalState) (droppedOpened : Std.HashSet Lean.Name)
     (scopedPrefixes : Std.HashSet Lean.Name) (decl : Lean.Syntax) :
@@ -900,9 +986,11 @@ private def checkOpenDeclInScope (env : Lean.Environment) (currNs : Lean.Name)
       if !item.isIdent then return none
       let itemId := item.getId.eraseMacroScopes
       if parseRes == trueRes then
-        for ns in trueRes do
-          curParsed := Lean.OpenDecl.explicit itemId (ns ++ itemId) :: curParsed
-          curTrue := Lean.OpenDecl.explicit itemId (ns ++ itemId) :: curTrue
+        match resolveOpenExplicitTarget? env opts trueRes itemId with
+        | some target =>
+          curParsed := Lean.OpenDecl.explicit itemId target :: curParsed
+          curTrue := Lean.OpenDecl.explicit itemId target :: curTrue
+        | none => return none
       else
         curDroppedOpened := curDroppedOpened.insert itemId
         for ns in trueRes do
@@ -938,23 +1026,64 @@ private def checkOpenDeclInScope (env : Lean.Environment) (currNs : Lean.Name)
         let fromId := item[0].getId.eraseMacroScopes
         let toId := item[2].getId.eraseMacroScopes
         if parseRes == trueRes then
-          curParsed := Lean.OpenDecl.explicit toId (ns ++ fromId) :: curParsed
+          match resolveOpenExplicitTarget? env opts [ns] fromId with
+          | some target =>
+            curParsed := Lean.OpenDecl.explicit toId target :: curParsed
+            curTrue := Lean.OpenDecl.explicit toId target :: curTrue
+          | none => return none
         else
           curDroppedOpened := curDroppedOpened.insert toId
-        curTrue := Lean.OpenDecl.explicit toId (ns ++ fromId) :: curTrue
+          curTrue := Lean.OpenDecl.explicit toId (ns ++ fromId) :: curTrue
       return some (curParsed, curTrue, curDroppedOpened)
     | _ => return none
   else
     return none
 
+private def expandMacroEntriesStrict (env : Lean.Environment)
+    (sysrootMacroDecls : Std.HashSet Lean.Name) (onlyNonCore : Bool)
+    (stx : Lean.Syntax) : Lean.MacroM (Option Lean.Syntax) := do
+  let entries := Lean.Elab.macroAttribute.getEntries env stx.getKind
+  let mut nonCoreMatch? : Option Lean.Syntax := none
+  for e in entries do
+    let isCore := e.isBuiltin || sysrootMacroDecls.contains e.declName
+    if !isCore then
+      try
+        let stx' ← Lean.withFreshMacroScope (e.value stx)
+        if nonCoreMatch?.isSome then
+          throw (Lean.Macro.Exception.error .missing "ambiguous non-core macro expansion")
+        nonCoreMatch? := some stx'
+      catch
+        | Lean.Macro.Exception.unsupportedSyntax => pure ()
+        | ex => throw ex
+  if let some stx' := nonCoreMatch? then
+    for e in entries do
+      if !e.isBuiltin && sysrootMacroDecls.contains e.declName then
+        try
+          let _ ← Lean.withFreshMacroScope (e.value stx)
+          throw (Lean.Macro.Exception.error .missing "ambiguous macro expansion")
+        catch
+          | Lean.Macro.Exception.unsupportedSyntax => pure ()
+          | ex => throw ex
+    return some stx'
+  if onlyNonCore then
+    return none
+  for e in entries do
+    let isCore := e.isBuiltin || sysrootMacroDecls.contains e.declName
+    if isCore then
+      try
+        let stx' ← Lean.withFreshMacroScope (e.value stx)
+        return some stx'
+      catch
+        | Lean.Macro.Exception.unsupportedSyntax => pure ()
+        | ex => throw ex
+  return none
+
 private def mkPureMacroCtx (env : Lean.Environment) (opts : Lean.Options)
-    (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (incompleteEnv : Bool) :
+    (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (incompleteEnv : Bool)
+    (sysrootMacroDecls : Std.HashSet Lean.Name) :
     Lean.Macro.Context :=
   let methods := Lean.Macro.mkMethods {
-    expandMacro? := fun stx => do
-      match (← Lean.Elab.expandMacroImpl? env stx) with
-      | some (_, stx?) => liftExcept stx?
-      | none => return none
+    expandMacro? := expandMacroEntriesStrict env sysrootMacroDecls false
     hasDecl := fun declName => do
       if incompleteEnv then
         throw (Lean.Macro.Exception.error .missing "env-dependent macro")
@@ -982,19 +1111,8 @@ private def tryExpandMacrosPure (env : Lean.Environment) (opts : Lean.Options)
     (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (incompleteEnv : Bool)
     (sysrootMacroDecls : Std.HashSet Lean.Name) (onlyNonCore : Bool)
     (stx : Lean.Syntax) : Except Unit (Option Lean.Syntax) :=
-  let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv
-  let entries := Lean.Elab.macroAttribute.getEntries env stx.getKind
-  let action : Lean.MacroM (Option Lean.Syntax) := do
-    for e in entries do
-      let isCore := e.isBuiltin || sysrootMacroDecls.contains e.declName
-      if !onlyNonCore || !isCore then
-        try
-          let stx' ← Lean.withFreshMacroScope (e.value stx)
-          return some stx'
-        catch
-          | Lean.Macro.Exception.unsupportedSyntax => pure ()
-          | ex => throw ex
-    return none
+  let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv sysrootMacroDecls
+  let action := expandMacroEntriesStrict env sysrootMacroDecls onlyNonCore stx
   match (action ctx).run default with
   | .ok res _ => .ok res
   | .error Lean.Macro.Exception.unsupportedSyntax _ => .ok none
@@ -1002,11 +1120,12 @@ private def tryExpandMacrosPure (env : Lean.Environment) (opts : Lean.Options)
 
 private def expandDeclValEqnsPure (env : Lean.Environment) (opts : Lean.Options)
     (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (incompleteEnv : Bool)
+    (sysrootMacroDecls : Std.HashSet Lean.Name)
     (stx : Lean.Syntax) : Except Unit Lean.Syntax :=
   if stx.getNumArgs < 1 || stx[0].getNumArgs < 3 then
     .error ()
   else
-    let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv
+    let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv sysrootMacroDecls
     let action : Lean.MacroM Lean.Syntax := do
       let matchStx ← Lean.Elab.Term.expandMatchAltsIntoMatch stx stx[0][0] (useExplicit := true)
       Lean.Elab.Term.expandWhereDeclsOpt stx[0][2] matchStx
@@ -1016,8 +1135,9 @@ private def expandDeclValEqnsPure (env : Lean.Environment) (opts : Lean.Options)
 
 private def expandWhereStructInstPure (env : Lean.Environment) (opts : Lean.Options)
     (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (incompleteEnv : Bool)
+    (sysrootMacroDecls : Std.HashSet Lean.Name)
     (stx : Lean.Syntax) : Except Unit Lean.Syntax :=
-  let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv
+  let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv sysrootMacroDecls
   let action : Lean.MacroM Lean.Syntax := do
     match stx with
     | `(Lean.Parser.Command.whereStructInst| where $[$structInstFields];* $[$whereDecls?:whereDecls]?) =>
@@ -1032,8 +1152,9 @@ private def expandWhereStructInstPure (env : Lean.Environment) (opts : Lean.Opti
 
 private def expandDeclValSimpleWherePure (env : Lean.Environment) (opts : Lean.Options)
     (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (incompleteEnv : Bool)
+    (sysrootMacroDecls : Std.HashSet Lean.Name)
     (whereDeclsOpt body : Lean.Syntax) : Except Unit Lean.Syntax :=
-  let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv
+  let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv sysrootMacroDecls
   let action : Lean.MacroM Lean.Syntax :=
     Lean.Elab.Term.expandWhereDeclsOpt whereDeclsOpt body
   match (action ctx).run default with
@@ -1046,7 +1167,16 @@ private def isTacticBlockKind (k : Lean.SyntaxNodeKind) : Bool :=
   k == ``Lean.Parser.Term.byTactic ||
   k == ``Lean.Parser.Term.byTactic' ||
   k == ``Lean.Parser.Term.binderTactic ||
-  k == ``Lean.Parser.Command.monotonicityBy
+  k == ``Lean.Parser.Command.monotonicityBy ||
+  k == ``Lean.Parser.Tactic.tacticSeq ||
+  k == ``Lean.Parser.Tactic.tacticSeq1Indented ||
+  k == ``Lean.Parser.Tactic.tacticSeqBracketed ||
+  k == ``Lean.Parser.Tactic.by?
+
+private def isQuotSyntax (stx : Lean.Syntax) : Bool :=
+  stx.isQuot ||
+  stx.getKind == ``Lean.Parser.Term.precheckedQuot ||
+  stx.getKind == ``Lean.Parser.Tactic.quotSeq
 
 private partial def checkSkippedSyntaxSafe (stx : Lean.Syntax) (skipElab : Bool)
     (env : Lean.Environment) (opts : Lean.Options) (currNs : Lean.Name)
@@ -1056,16 +1186,37 @@ private partial def checkSkippedSyntaxSafe (stx : Lean.Syntax) (skipElab : Bool)
     (incompleteEnv : Bool) (depth : Nat) : Bool :=
   match stx with
   | .node _ k args =>
-    if k == ``Lean.Parser.Term.attrInstance then
-      isClosedSyntaxInertAttr stx
+    if k == ``Lean.Parser.Command.versoCommentBody then
+      false
+    else if incompleteEnv && isQuotSyntax stx then
+      false
+    else if k == ``Lean.Parser.Term.attrInstance then
+      if !isClosedSyntaxInertAttr stx || hooks.customMacroKinds.contains k then
+        false
+      else
+        let attr := stx[1]
+        let ak := attr.getKind
+        if hooks.customMacroKinds.contains ak ||
+            (!hooks.customMacrosOnCoreKinds.isEmpty && hooks.coreMacroKinds.contains ak) then
+          false
+        else
+          checkSkippedSyntaxSafe stx[0] false env opts currNs parsedOpen trueOpen dropped localSt
+            droppedOpened hooks handlers incompleteEnv depth &&
+          attr.getArgs.all fun a =>
+            checkSkippedSyntaxSafe a false env opts currNs parsedOpen trueOpen dropped localSt
+              droppedOpened hooks handlers incompleteEnv depth
     else if k == ``Lean.Parser.Command.derivingClass then
+      hooks.customMacrosOnCoreKinds.isEmpty &&
+      !hooks.hasCustomTacticOnCoreKind &&
+      !hooks.customMacroKinds.contains k &&
       isClosedSyntaxInertDerivingClass stx env opts currNs trueOpen dropped localSt
         droppedOpened handlers
     else if k == ``Lean.Parser.Term.«open» || k == ``Lean.Parser.Tactic.«open» then
-      if args.size < 4 then
+      if args.size < 4 || hooks.customMacroKinds.contains k ||
+          (!skipElab && hooks.customTacticElabKinds.contains k) then
         false
       else
-        match checkOpenDeclInScope env currNs parsedOpen trueOpen dropped localSt
+        match checkOpenDeclInScope env opts currNs parsedOpen trueOpen dropped localSt
             droppedOpened hooks.scopedPrefixes args[1]! with
         | none => false
         | some (nextParsed, nextTrue, nextDroppedOpened) =>
@@ -1086,7 +1237,7 @@ private partial def checkSkippedSyntaxSafe (stx : Lean.Syntax) (skipElab : Bool)
         if depth == 0 then
           false
         else
-          match expandDeclValEqnsPure env opts currNs trueOpen incompleteEnv stx with
+          match expandDeclValEqnsPure env opts currNs trueOpen incompleteEnv hooks.sysrootMacroDecls stx with
           | .error () => false
           | .ok expanded =>
             checkSkippedSyntaxSafe expanded false env opts currNs parsedOpen trueOpen dropped
@@ -1101,7 +1252,7 @@ private partial def checkSkippedSyntaxSafe (stx : Lean.Syntax) (skipElab : Bool)
         if depth == 0 then
           false
         else
-          match expandWhereStructInstPure env opts currNs trueOpen incompleteEnv stx with
+          match expandWhereStructInstPure env opts currNs trueOpen incompleteEnv hooks.sysrootMacroDecls stx with
           | .error () => false
           | .ok expanded =>
             checkSkippedSyntaxSafe expanded false env opts currNs parsedOpen trueOpen dropped
@@ -1112,7 +1263,8 @@ private partial def checkSkippedSyntaxSafe (stx : Lean.Syntax) (skipElab : Bool)
         if depth == 0 then
           false
         else
-          match expandDeclValSimpleWherePure env opts currNs trueOpen incompleteEnv args[3]! args[1]! with
+          match expandDeclValSimpleWherePure env opts currNs trueOpen incompleteEnv hooks.sysrootMacroDecls
+              args[3]! args[1]! with
           | .error () => false
           | .ok expanded =>
             checkSkippedSyntaxSafe expanded false env opts currNs parsedOpen trueOpen dropped
@@ -1142,26 +1294,27 @@ private partial def checkSkippedSyntaxSafe (stx : Lean.Syntax) (skipElab : Bool)
               droppedOpened hooks handlers incompleteEnv depth
   | _ => true
 
-private def isDeclWithoutVersoDoc (cmd : Lean.Syntax) (versoDocs : Bool) : Bool :=
-  !versoDocs || cmd.getNumArgs < 1 || cmd[0].getNumArgs < 1 || cmd[0][0].isNone
-
 private def isClosedSyntaxInertDecl (cmd : Lean.Syntax)
     (env : Lean.Environment) (opts : Lean.Options) (currNs : Lean.Name)
     (parsedOpen trueOpen : List Lean.OpenDecl) (dropped : Std.HashSet Lean.Name)
     (localSt : FastLocalState) (droppedOpened : Std.HashSet Lean.Name)
     (hooks : FastPathEnvHooks) (handlers : Lean.NameMap (List Lean.Elab.DerivingHandler))
     (incompleteEnv : Bool) : Bool :=
-  let versoDocs := opts.getBool `doc.verso false
   if cmd.getKind != ``Lean.Parser.Command.declaration ||
       cmd.getNumArgs != 2 ||
       cmd[0].getKind != ``Lean.Parser.Command.declModifiers ||
-      !isClosedSyntaxInertDeclInnerKind cmd[1].getKind ||
-      !isDeclWithoutVersoDoc cmd versoDocs then
+      !isClosedSyntaxInertDeclInnerKind cmd[1].getKind then
     false
   else
     let decl := cmd[1]
     let byAsSorry := opts.getBool `debug.byAsSorry false
-    if byAsSorry && decl.getKind == ``Lean.Parser.Command.«theorem» &&
+    let hasWhereClause := decl.getNumArgs >= 4 && decl[3].getNumArgs >= 4 && !decl[3][3].isNone
+    let letrecHooked := hooks.customMacroKinds.contains ``Lean.Parser.Term.letrec ||
+      hooks.customMacrosOnCoreKinds.contains ``Lean.Parser.Term.letrec
+    if byAsSorry &&
+        !hooks.customMacroKinds.contains ``Lean.Parser.Term.byTactic &&
+        !(hasWhereClause && letrecHooked) &&
+        decl.getKind == ``Lean.Parser.Command.«theorem» &&
         decl.getNumArgs >= 4 &&
         decl[3].getKind == ``Lean.Parser.Command.declValSimple &&
         decl[3].getNumArgs >= 2 &&
@@ -1229,7 +1382,7 @@ private partial def isClosedSyntaxInertInCmd (cmd : Lean.Syntax)
       if lhs.getNumArgs < 2 then
         false
       else
-        match checkOpenDeclInScope env currNs parsedOpen trueOpen dropped localSt
+        match checkOpenDeclInScope env opts currNs parsedOpen trueOpen dropped localSt
             droppedOpened hooks.scopedPrefixes lhs[1] with
         | none => false
         | some (nextParsed, nextTrue, nextDroppedOpened) =>
@@ -1249,13 +1402,12 @@ private partial def isClosedSyntaxInertInCmd (cmd : Lean.Syntax)
         | none => false
       else
         false
-    else if lk == ``Lean.Parser.Command.«variable» then
+    else if lk == ``Lean.Parser.Command.«variable» || lk == ``Lean.Parser.Command.omit then
       checkSkippedSyntaxSafe lhs false env opts currNs parsedOpen trueOpen dropped localSt
         droppedOpened hooks handlers incompleteEnv maxFastMacroExpandDepth &&
         isClosedSyntaxInertInCmd rhs env opts currNs parsedOpen trueOpen dropped localSt
           droppedOpened hooks handlers optionDecls incompleteEnv
     else if lk == ``Lean.Parser.Command.include ||
-        lk == ``Lean.Parser.Command.omit ||
         lk == ``Lean.Parser.Command.«universe» then
       isClosedSyntaxInertInCmd rhs env opts currNs parsedOpen trueOpen dropped localSt
         droppedOpened hooks handlers optionDecls incompleteEnv
@@ -1487,12 +1639,11 @@ private partial def collectFrontendCommandsFast (inputCtx : Lean.Parser.InputCon
       scope.openDecls scope.openDecls dropped localSt localSt.droppedOpenedIdents
       hooks handlers incompleteEnv ||
     isPlainMarkdownModuleDoc cmd ||
-    (k == ``Lean.Parser.Command.«variable» &&
+    ((k == ``Lean.Parser.Command.«variable» || k == ``Lean.Parser.Command.omit) &&
       checkSkippedSyntaxSafe cmd false stBefore.commandState.env scope.opts scope.currNamespace
         scope.openDecls scope.openDecls dropped localSt localSt.droppedOpenedIdents
         hooks handlers incompleteEnv maxFastMacroExpandDepth) ||
     k == ``Lean.Parser.Command.include ||
-    k == ``Lean.Parser.Command.omit ||
     (k == ``Lean.Parser.Command.«in» &&
       isClosedSyntaxInertInCmd cmd stBefore.commandState.env scope.opts scope.currNamespace
         scope.openDecls scope.openDecls dropped localSt localSt.droppedOpenedIdents
