@@ -169,7 +169,42 @@ structure LoopRequest where
   reqId : Nat
   request : WorkerRequest
   cachePrefixLens : Array Nat := #[]
-  deriving Inhabited, Lean.ToJson, Lean.FromJson
+  fastPath : Bool := false
+  reducedImports? : Option (Array Lean.Import) := none
+  droppedNamespaces : Array Lean.Name := #[]
+  deriving Inhabited
+
+instance : Lean.ToJson LoopRequest where
+  toJson r :=
+    let base : List (String × Lean.Json) := [
+      ("reqId", Lean.toJson r.reqId),
+      ("request", Lean.toJson r.request),
+      ("cachePrefixLens", Lean.toJson r.cachePrefixLens),
+      ("fastPath", Lean.toJson r.fastPath),
+      ("droppedNamespaces", Lean.Json.arr (r.droppedNamespaces.map nameToJson))
+    ]
+    let withReduced := match r.reducedImports? with
+      | some imps => ("reducedImports", Lean.Json.arr (imps.map importToJson)) :: base
+      | none => base
+    Lean.Json.mkObj withReduced
+
+instance : Lean.FromJson LoopRequest where
+  fromJson? j := do
+    let reqId ← j.getObjValAs? Nat "reqId"
+    let request ← j.getObjValAs? WorkerRequest "request"
+    let cachePrefixLens ← getObjOptField j "cachePrefixLens" #[]
+    let fastPath ← getObjOptField j "fastPath" false
+    let reducedImports? ← match ← getOptionalField j "reducedImports" with
+      | none => pure none
+      | some v =>
+        let arr ← v.getArr?
+        some <$> arr.mapM importFromJson?
+    let droppedNamespaces ← match ← getOptionalField j "droppedNamespaces" with
+      | none => pure #[]
+      | some v =>
+        let arr ← v.getArr?
+        arr.mapM nameFromJson?
+    return { reqId, request, cachePrefixLens, fastPath, reducedImports?, droppedNamespaces }
 
 structure WireComment where
   kind : String
@@ -188,7 +223,112 @@ structure LoopResponse where
   envDeltaTotalBytes : Nat := 0
   reusedEnv : Bool := false
   retryFresh : Bool := false
+  fallbackFull : Bool := false
   deriving Inhabited, Lean.ToJson, Lean.FromJson
+
+structure OLeanScanTarget where
+  idx : Nat
+  isModule : Bool
+  inServer : Bool
+  imports : Array Lean.Import
+  deriving Inhabited
+
+instance : Lean.ToJson OLeanScanTarget where
+  toJson t :=
+    Lean.Json.mkObj [
+      ("idx", Lean.toJson t.idx),
+      ("isModule", Lean.toJson t.isModule),
+      ("inServer", Lean.toJson t.inServer),
+      ("imports", Lean.Json.arr (t.imports.map importToJson))
+    ]
+
+instance : Lean.FromJson OLeanScanTarget where
+  fromJson? j := do
+    let idx ← j.getObjValAs? Nat "idx"
+    let isModule ← j.getObjValAs? Bool "isModule"
+    let inServer ← j.getObjValAs? Bool "inServer"
+    let impsJson ← j.getObjVal? "imports"
+    let impsArr ← impsJson.getArr?
+    let imports ← impsArr.mapM importFromJson?
+    return { idx, isModule, inServer, imports }
+
+structure OLeanScanRequest where
+  leanSysroot : String
+  leanPath : String
+  importArts : Lean.NameMap Lean.ImportArtifacts
+  opaqueModules : Array Lean.Name := #[]
+  targets : Array OLeanScanTarget
+  deriving Inhabited
+
+instance : Lean.ToJson OLeanScanRequest where
+  toJson r :=
+    Lean.Json.mkObj [
+      ("leanSysroot", Lean.toJson r.leanSysroot),
+      ("leanPath", Lean.toJson r.leanPath),
+      ("importArts", nameMapToJson r.importArts),
+      ("opaqueModules", Lean.Json.arr (r.opaqueModules.map nameToJson)),
+      ("targets", Lean.toJson r.targets)
+    ]
+
+instance : Lean.FromJson OLeanScanRequest where
+  fromJson? j := do
+    let leanSysroot ← j.getObjValAs? String "leanSysroot"
+    let leanPath ← j.getObjValAs? String "leanPath"
+    let importArts ← j.getObjVal? "importArts" >>= nameMapFromJson?
+    let opaqueModules ← match ← getOptionalField j "opaqueModules" with
+      | none => pure #[]
+      | some v =>
+        let arr ← v.getArr?
+        arr.mapM nameFromJson?
+    let targets ← j.getObjValAs? (Array OLeanScanTarget) "targets"
+    return { leanSysroot, leanPath, importArts, opaqueModules, targets }
+
+structure OLeanScanTargetResult where
+  idx : Nat
+  reducedImports? : Option (Array Lean.Import) := none
+  droppedNamespaceIds : Array Nat := #[]
+  deriving Inhabited
+
+instance : Lean.ToJson OLeanScanTargetResult where
+  toJson r :=
+    let base : List (String × Lean.Json) := [
+      ("idx", Lean.toJson r.idx),
+      ("droppedNamespaceIds", Lean.toJson r.droppedNamespaceIds)
+    ]
+    let withImps := match r.reducedImports? with
+      | some imps => ("reducedImports", Lean.Json.arr (imps.map importToJson)) :: base
+      | none => base
+    Lean.Json.mkObj withImps
+
+instance : Lean.FromJson OLeanScanTargetResult where
+  fromJson? j := do
+    let idx ← j.getObjValAs? Nat "idx"
+    let reducedImports? ← match ← getOptionalField j "reducedImports" with
+      | none => pure none
+      | some v =>
+        let arr ← v.getArr?
+        some <$> arr.mapM importFromJson?
+    let droppedNamespaceIds ← getObjOptField j "droppedNamespaceIds" #[]
+    return { idx, reducedImports?, droppedNamespaceIds }
+
+structure OLeanScanResponse where
+  namespaces : Array Lean.Name := #[]
+  results : Array OLeanScanTargetResult := #[]
+  deriving Inhabited
+
+instance : Lean.ToJson OLeanScanResponse where
+  toJson r :=
+    Lean.Json.mkObj [
+      ("namespaces", Lean.Json.arr (r.namespaces.map nameToJson)),
+      ("results", Lean.toJson r.results)
+    ]
+
+instance : Lean.FromJson OLeanScanResponse where
+  fromJson? j := do
+    let nsArr ← (← j.getObjVal? "namespaces").getArr?
+    let namespaces ← nsArr.mapM nameFromJson?
+    let results ← j.getObjValAs? (Array OLeanScanTargetResult) "results"
+    return { namespaces, results }
 
 private def remapIOErrorFile (fromPath toPath : String) : IO.Error → IO.Error
   | .alreadyExists (some fn) code details =>
@@ -345,6 +485,1389 @@ private partial def collectFrontendCommands (inputCtx : Lean.Parser.InputContext
   else
     collectFrontendCommands inputCtx acc errMsgs
 
+private def insertNamePrefixes (acc : Std.HashSet Lean.Name) (n : Lean.Name) :
+    Std.HashSet Lean.Name :=
+  match n with
+  | .anonymous => acc
+  | .str p _ => insertNamePrefixes (acc.insert n) p
+  | .num p _ => insertNamePrefixes (acc.insert n) p
+
+private def insertScopedExtPrefixes {α β σ : Type} [Inhabited σ]
+    (ext : Lean.ScopedEnvExtension α β σ) (env : Lean.Environment)
+    (acc : Std.HashSet Lean.Name) : Std.HashSet Lean.Name :=
+  let stack := ext.ext.getState env
+  stack.scopedEntries.map.fold (init := acc) fun acc ns _ =>
+    insertNamePrefixes acc ns
+
+private def buildScopedPrefixes (env : Lean.Environment)
+    (simprocExts : List Lean.Meta.Simp.SimprocExtension) : Std.HashSet Lean.Name :=
+  let acc := insertScopedExtPrefixes Lean.Parser.parserExtension env {}
+  let acc := insertScopedExtPrefixes Lean.Elab.macroAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Command.commandElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Command.inductiveElabAttr.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Term.termElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Do.doElemElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Do.controlInfoElemAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Term.Quotation.precheckAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Tactic.tacticElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Tactic.Grind.grindTacElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Tactic.Try.tryTacticElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Tactic.Grind.symSimprocElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Tactic.Grind.symDischargerElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Tactic.Grind.symDSimprocElabAttribute.ext env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Tactic.Try.trySuggestionExtension env acc
+  let acc := insertScopedExtPrefixes Lean.Meta.Tactic.Cbv.cbvSimprocExtension env acc
+  let acc := insertScopedExtPrefixes Lean.Elab.Tactic.VCGen.frameProcExt env acc
+  simprocExts.foldl (init := acc) fun acc ext => insertScopedExtPrefixes ext env acc
+
+private def onlyLeanElabBuiltinEntry {γ : Type}
+    (e : Lean.KeyedDeclsAttribute.AttributeEntry γ) : Bool :=
+  e.isBuiltin && (`Lean.Elab).isPrefixOf e.declName
+
+private def onlyLeanElabBuiltinEntries {γ : Type}
+    (entries : List (Lean.KeyedDeclsAttribute.AttributeEntry γ)) : Bool :=
+  entries.all onlyLeanElabBuiltinEntry
+
+private def scopedKeyedAttrUnhooked {γ : Type}
+    (attr : Lean.KeyedDeclsAttribute γ) (env : Lean.Environment)
+    (checkedSet : Std.HashSet Lean.SyntaxNodeKind) : Bool :=
+  let stack := attr.ext.ext.getState env
+  stack.scopedEntries.map.fold (init := true) fun ok _ arr =>
+    if !ok then false
+    else arr.foldl (init := true) fun ok e =>
+      ok && (!checkedSet.contains e.key || onlyLeanElabBuiltinEntry e)
+
+private def fastPathCommandsUnhooked (env : Lean.Environment) : Bool :=
+  let checkedKinds : Array Lean.SyntaxNodeKind := #[
+    ``Lean.Parser.Command.declaration,
+    ``Lean.Parser.Command.«in»,
+    ``Lean.Parser.Command.«variable»,
+    ``Lean.Parser.Command.include,
+    ``Lean.Parser.Command.omit,
+    ``Lean.Parser.Command.moduleDoc,
+    ``Lean.Parser.Command.«open»,
+    ``Lean.Parser.Command.«set_option»,
+    ``Lean.Parser.Command.«universe»,
+    ``Lean.Parser.Command.«namespace»,
+    ``Lean.Parser.Command.«section»,
+    ``Lean.Parser.Command.«end»,
+    ``Lean.Parser.Command.eoi,
+    ``Lean.Parser.Command.exit
+  ]
+  let checkedSet := checkedKinds.foldl (init := ({} : Std.HashSet Lean.SyntaxNodeKind)) (·.insert ·)
+  checkedKinds.all (fun k =>
+    onlyLeanElabBuiltinEntries (Lean.Elab.macroAttribute.getEntries env k) &&
+      onlyLeanElabBuiltinEntries (Lean.Elab.Command.commandElabAttribute.getEntries env k)) &&
+    scopedKeyedAttrUnhooked Lean.Elab.macroAttribute env checkedSet &&
+    scopedKeyedAttrUnhooked Lean.Elab.Command.commandElabAttribute env checkedSet
+
+private def isCoreModuleName (m : Lean.Name) : Bool :=
+  (`Init).isPrefixOf m || (`Std).isPrefixOf m || (`Lean).isPrefixOf m
+
+private def moduleOfName? (env : Lean.Environment) (n : Lean.Name) : Option Lean.Name :=
+  env.getModuleIdxFor? n |>.bind fun idx =>
+    if h : idx.toNat < env.header.modules.size then
+      some env.header.modules[idx.toNat].module
+    else
+      none
+
+private def isSysrootPath (sysrootLibPrefix : String) (p : System.FilePath) : IO Bool := do
+  if sysrootLibPrefix.isEmpty then
+    return false
+  let norm ← match ← (IO.FS.realPath p).toBaseIO with
+    | .ok real => pure real.normalize.toString
+    | .error _ => pure p.normalize.toString
+  return norm.startsWith sysrootLibPrefix
+
+private def checkSysrootModule (sysrootLibPrefix : String)
+    (importArts : Lean.NameMap Lean.ImportArtifacts)
+    (cacheRef : IO.Ref (Std.HashMap Lean.Name Bool)) (m : Lean.Name) : IO Bool := do
+  if !isCoreModuleName m then
+    return false
+  if let some b := (← cacheRef.get)[m]? then
+    return b
+  let res ← match importArts.find? m with
+    | some arts =>
+      match arts.olean? with
+      | some p => isSysrootPath sysrootLibPrefix p
+      | none => pure false
+    | none =>
+      match ← (Lean.findOLean m).toBaseIO with
+      | .ok p => isSysrootPath sysrootLibPrefix p
+      | .error _ => pure false
+  cacheRef.modify (·.insert m res)
+  return res
+
+private def isSysrootDeclName (env : Lean.Environment)
+    (isSysMod : Lean.Name → IO Bool) (declName : Lean.Name) : IO Bool := do
+  match moduleOfName? env declName with
+  | some m => isSysMod m
+  | none => return false
+
+private def isOpaqueAutoParamConst (ci : Lean.ConstantInfo) : Bool :=
+  ci.type.isConstOf ``Lean.Syntax ||
+  (ci.type.find? (·.isConstOf ``autoParam)).isSome ||
+  match ci.value? with
+  | some v => (v.find? (·.isConstOf ``autoParam)).isSome
+  | none => false
+
+private def isSysrootMacroEntry (env : Lean.Environment)
+    (isSysMod : Lean.Name → IO Bool) {γ : Type}
+    (e : Lean.KeyedDeclsAttribute.AttributeEntry γ) : IO Bool := do
+  if e.isBuiltin then
+    return true
+  isSysrootDeclName env isSysMod e.declName
+
+private def isCoreSyntaxKindM (env : Lean.Environment)
+    (isSysMod : Lean.Name → IO Bool) (k : Lean.SyntaxNodeKind) : IO Bool := do
+  if (Lean.Elab.Term.termElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.tacticElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Command.inductiveElabAttr.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Do.doElemElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Do.controlInfoElemAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Grind.grindTacElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Try.tryTacticElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Grind.symSimprocElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Grind.symDischargerElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Tactic.Grind.symDSimprocElabAttribute.getEntries env k).any (·.isBuiltin) ||
+      (Lean.Elab.Term.Quotation.precheckAttribute.getEntries env k).any (·.isBuiltin) then
+    return true
+  let macroEntries := Lean.Elab.macroAttribute.getEntries env k
+  for e in macroEntries do
+    if ← isSysrootMacroEntry env isSysMod e then
+      return true
+  match moduleOfName? env k with
+  | some m => isSysMod m
+  | none => return true
+
+private def collectCustomElabAttr {γ : Type} (env : Lean.Environment)
+    (isSysMod : Lean.Name → IO Bool)
+    (attr : Lean.KeyedDeclsAttribute γ)
+    (initKinds : Std.HashSet Lean.SyntaxNodeKind)
+    (initScopedHookNs : Std.HashSet Lean.Name)
+    (extraCore : Lean.SyntaxNodeKind → Bool := fun _ => false) :
+    IO (Std.HashSet Lean.SyntaxNodeKind × Std.HashSet Lean.Name × Bool) := do
+  let mut kinds := initKinds
+  let mut scopedHookNs := initScopedHookNs
+  let mut hasOnCore := false
+  let tbl := (attr.ext.getState env).table
+  for (k, es) in tbl.toList do
+    let mut hasCustom := false
+    for e in es do
+      if !(← isSysrootMacroEntry env isSysMod e) then
+        hasCustom := true
+        break
+    if hasCustom then
+      kinds := kinds.insert k
+      if extraCore k || es.any (·.isBuiltin) || (← isCoreSyntaxKindM env isSysMod k) then
+        hasOnCore := true
+  let scopedGroups := (attr.ext.ext.getState env).scopedEntries.map.fold (init := #[])
+    fun acc ns arr => acc.push (ns, arr.toArray)
+  for (ns, es) in scopedGroups do
+    for e in es do
+      if !(← isSysrootMacroEntry env isSysMod e) then
+        let k := e.key
+        kinds := kinds.insert k
+        scopedHookNs := scopedHookNs.insert ns
+        if extraCore k || (attr.getEntries env k).any (·.isBuiltin) ||
+            (← isCoreSyntaxKindM env isSysMod k) then
+          hasOnCore := true
+  return (kinds, scopedHookNs, hasOnCore)
+
+private def hasNonSysrootImportedEntry {α β σ : Type} [Inhabited σ]
+    (ext : Lean.PersistentEnvExtension α β σ) (env : Lean.Environment)
+    (isSysMod : Lean.Name → IO Bool) (getDeclName : α → Lean.Name) : IO Bool := do
+  let allEntries := (ext.toEnvExtension.getState env).importedEntries
+  for h : modIdx in [:allEntries.size] do
+    let modEntries := allEntries[modIdx]
+    if !modEntries.isEmpty then
+      let modIsSys ← if hM : modIdx < env.header.modules.size then
+          isSysMod env.header.modules[modIdx].module
+        else pure false
+      if !modIsSys then
+        for entry in modEntries do
+          if !(← isSysrootDeclName env isSysMod (getDeclName entry)) then
+            return true
+  return false
+
+private def collectNonSysrootScopedExt {α β σ : Type} [Inhabited σ]
+    (ext : Lean.ScopedEnvExtension α β σ) (env : Lean.Environment)
+    (isSysMod : Lean.Name → IO Bool) (getDeclName : α → Lean.Name)
+    (initScopedHookNs : Std.HashSet Lean.Name) :
+    IO (Std.HashSet Lean.Name × Bool) := do
+  let mut scopedHookNs := initScopedHookNs
+  let mut hasCustom := false
+  let allEntries := (ext.ext.toEnvExtension.getState env).importedEntries
+  for h : modIdx in [:allEntries.size] do
+    let modEntries := allEntries[modIdx]
+    if !modEntries.isEmpty then
+      let modIsSys ← if hM : modIdx < env.header.modules.size then
+          isSysMod env.header.modules[modIdx].module
+        else pure false
+      if !modIsSys then
+        for entry in modEntries do
+          match entry with
+          | .global e =>
+            if !(← isSysrootDeclName env isSysMod (getDeclName e)) then
+              hasCustom := true
+          | .scoped ns e =>
+            if !(← isSysrootDeclName env isSysMod (getDeclName e)) then
+              scopedHookNs := scopedHookNs.insert ns
+              hasCustom := true
+  return (scopedHookNs, hasCustom)
+
+private structure FastPathEnvHooks where
+  fastPathSafe : Bool := false
+  scopedPrefixes : Std.HashSet Lean.Name := {}
+  scopedHookNamespaces : Std.HashSet Lean.Name := {}
+  scopedMacroKinds : Std.HashSet Lean.SyntaxNodeKind := {}
+  customTermElabKinds : Std.HashSet Lean.SyntaxNodeKind := {}
+  customTacticElabKinds : Std.HashSet Lean.SyntaxNodeKind := {}
+  customMacroKinds : Std.HashSet Lean.SyntaxNodeKind := {}
+  coreMacroKinds : Std.HashSet Lean.SyntaxNodeKind := {}
+  sysrootMacroDecls : Std.HashSet Lean.Name := {}
+  hasCustomTacticOnCoreKind : Bool := false
+  deriving Inhabited
+
+private def buildFastPathEnvHooks (env : Lean.Environment) (hasCustomPlugins : Bool)
+    (sysroot : System.FilePath) (importArts : Lean.NameMap Lean.ImportArtifacts) :
+    IO FastPathEnvHooks := do
+  if hasCustomPlugins || !fastPathCommandsUnhooked env then
+    return { fastPathSafe := false }
+  let sysrootLibDir := sysroot / "lib" / "lean"
+  let sysrootLibPrefix ← match ← (IO.FS.realPath sysrootLibDir).toBaseIO with
+    | .ok real => pure (real.normalize.toString ++ System.FilePath.pathSeparator.toString)
+    | .error _ => pure (sysrootLibDir.normalize.toString ++ System.FilePath.pathSeparator.toString)
+  let modCacheRef ← IO.mkRef ({} : Std.HashMap Lean.Name Bool)
+  let isSysMod := checkSysrootModule sysrootLibPrefix importArts modCacheRef
+  if ← hasNonSysrootImportedEntry Lean.Compiler.LCNF.passManagerExt env isSysMod id then
+    return { fastPathSafe := false }
+  if ← hasNonSysrootImportedEntry Lean.Compiler.LCNF.Simp.ConstantFold.folderExt env isSysMod
+      (·.folderDeclName) then
+    return { fastPathSafe := false }
+  for h : modIdx in [:env.header.modules.size] do
+    let modName := env.header.modules[modIdx].module
+    if !(← isSysMod modName) then
+      if hMd : modIdx < env.header.moduleData.size then
+        for ci in env.header.moduleData[modIdx].constants do
+          if isOpaqueAutoParamConst ci then
+            return { fastPathSafe := false }
+  let mut scopedHookNs : Std.HashSet Lean.Name := {}
+  let customTerms : Std.HashSet Lean.SyntaxNodeKind :=
+    (({} : Std.HashSet Lean.SyntaxNodeKind).insert ``Lean.byElab).insert ``Lean.includeStr
+  let (customTerms, scopedHookNs', hasCustomTermOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Term.termElabAttribute customTerms scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomTermOnCore then
+    return { fastPathSafe := false }
+  let isIndCore (k : Lean.SyntaxNodeKind) : Bool :=
+    k == ``Lean.Parser.Command.«inductive» ||
+    k == ``Lean.Parser.Command.«coinductive» ||
+    k == ``Lean.Parser.Command.classInductive ||
+    k == ``Lean.Parser.Command.«structure»
+  let (customTerms, scopedHookNs', hasCustomIndOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Command.inductiveElabAttr customTerms scopedHookNs (extraCore := isIndCore)
+  scopedHookNs := scopedHookNs'
+  if hasCustomIndOnCore then
+    return { fastPathSafe := false }
+  let (customTerms, scopedHookNs', hasCustomDoOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Do.doElemElabAttribute customTerms scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomDoOnCore then
+    return { fastPathSafe := false }
+  let (customTerms, scopedHookNs', hasCustomDoCtrlOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Do.controlInfoElemAttribute customTerms scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomDoCtrlOnCore then
+    return { fastPathSafe := false }
+  let (customTerms, scopedHookNs', hasCustomPrecheckOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Term.Quotation.precheckAttribute customTerms scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomPrecheckOnCore then
+    return { fastPathSafe := false }
+  let customTacs : Std.HashSet Lean.SyntaxNodeKind :=
+    ({} : Std.HashSet Lean.SyntaxNodeKind).insert ``Lean.Parser.Tactic.runTac
+  let (customTacs, scopedHookNs', tacOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Tactic.tacticElabAttribute customTacs scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if tacOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, scopedHookNs', hasCustomGrindOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Tactic.Grind.grindTacElabAttribute customTacs scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomGrindOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, scopedHookNs', hasCustomTryOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Tactic.Try.tryTacticElabAttribute customTacs scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomTryOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, scopedHookNs', hasCustomSymSimpOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Tactic.Grind.symSimprocElabAttribute customTacs scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomSymSimpOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, scopedHookNs', hasCustomSymDischOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Tactic.Grind.symDischargerElabAttribute customTacs scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomSymDischOnCore then
+    return { fastPathSafe := false }
+  let (customTacs, scopedHookNs', hasCustomSymDSimpOnCore) ← collectCustomElabAttr env isSysMod
+    Lean.Elab.Tactic.Grind.symDSimprocElabAttribute customTacs scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCustomSymDSimpOnCore then
+    return { fastPathSafe := false }
+  let mut hasCustomTacticOnCoreKind := false
+  let (scopedHookNs', hasTrySug) ← collectNonSysrootScopedExt
+    Lean.Elab.Tactic.Try.trySuggestionExtension env isSysMod (·.name) scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasTrySug then hasCustomTacticOnCoreKind := true
+  let simprocExts := (← Lean.Meta.Simp.simprocExtensionMapRef.get).toList.map (·.2)
+  if ← hasNonSysrootImportedEntry Lean.Meta.Simp.simprocDeclExt env isSysMod (·.declName) then
+    hasCustomTacticOnCoreKind := true
+  for spExt in simprocExts do
+    let (scopedHookNs', hasSp) ← collectNonSysrootScopedExt spExt env isSysMod (·.declName) scopedHookNs
+    scopedHookNs := scopedHookNs'
+    if hasSp then hasCustomTacticOnCoreKind := true
+  if ← hasNonSysrootImportedEntry Lean.Meta.Tactic.Cbv.cbvSimprocDeclExt env isSysMod (·.declName) then
+    hasCustomTacticOnCoreKind := true
+  let (scopedHookNs', hasCbv) ← collectNonSysrootScopedExt
+    Lean.Meta.Tactic.Cbv.cbvSimprocExtension env isSysMod (·.declName) scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasCbv then hasCustomTacticOnCoreKind := true
+  let (scopedHookNs', hasFrame) ← collectNonSysrootScopedExt
+    Lean.Elab.Tactic.VCGen.frameProcExt env isSysMod id scopedHookNs
+  scopedHookNs := scopedHookNs'
+  if hasFrame then hasCustomTacticOnCoreKind := true
+  if ← hasNonSysrootImportedEntry Lean.LibrarySuggestions.librarySuggestionsExt env isSysMod id then
+    hasCustomTacticOnCoreKind := true
+  let macroTbl := (Lean.Elab.macroAttribute.ext.getState env).table
+  let mut customMacros : Std.HashSet Lean.SyntaxNodeKind := {}
+  let mut hasCustomMacroOnCore := false
+  let mut scopedMacroKinds : Std.HashSet Lean.SyntaxNodeKind := {}
+  let mut sysrootMacroDecls : Std.HashSet Lean.Name := {}
+  for (k, es) in macroTbl.toList do
+    let mut hasNonCore := false
+    for e in es do
+      if ← isSysrootMacroEntry env isSysMod e then
+        sysrootMacroDecls := sysrootMacroDecls.insert e.declName
+      else
+        hasNonCore := true
+    if hasNonCore then
+      customMacros := customMacros.insert k
+      if ← isCoreSyntaxKindM env isSysMod k then
+        hasCustomMacroOnCore := true
+  let scopedMacroGroups := (Lean.Elab.macroAttribute.ext.ext.getState env).scopedEntries.map.fold
+    (init := #[]) fun acc ns arr => acc.push (ns, arr.toArray)
+  for (ns, es) in scopedMacroGroups do
+    for e in es do
+      let k := e.key
+      scopedMacroKinds := scopedMacroKinds.insert k
+      if ← isSysrootMacroEntry env isSysMod e then
+        sysrootMacroDecls := sysrootMacroDecls.insert e.declName
+      else
+        scopedHookNs := scopedHookNs.insert ns
+        customMacros := customMacros.insert k
+        if ← isCoreSyntaxKindM env isSysMod k then
+          hasCustomMacroOnCore := true
+  if hasCustomMacroOnCore ||
+      customMacros.contains Lean.identKind ||
+      customMacros.contains Lean.choiceKind ||
+      customMacros.contains Lean.nullKind then
+    return { fastPathSafe := false }
+  let mut coreMacros : Std.HashSet Lean.SyntaxNodeKind := {}
+  if hasCustomTacticOnCoreKind then
+    for (k, es) in macroTbl.toList do
+      if es.any fun e => e.isBuiltin || sysrootMacroDecls.contains e.declName then
+        coreMacros := coreMacros.insert k
+    for (_, es) in scopedMacroGroups do
+      for e in es do
+        if e.isBuiltin || sysrootMacroDecls.contains e.declName then
+          coreMacros := coreMacros.insert e.key
+  return {
+    fastPathSafe := true
+    scopedPrefixes := buildScopedPrefixes env simprocExts
+    scopedHookNamespaces := scopedHookNs
+    scopedMacroKinds
+    customTermElabKinds := customTerms
+    customTacticElabKinds := customTacs
+    customMacroKinds := customMacros
+    coreMacroKinds := coreMacros
+    sysrootMacroDecls
+    hasCustomTacticOnCoreKind
+  }
+
+private def isClosedSyntaxInertSimpleAttrName (n : Lean.Name) : Bool :=
+  match n with
+  | `expose
+  | `no_expose
+  | `inline
+  | `noinline
+  | `always_inline
+  | `reducible
+  | `irreducible
+  | `semireducible
+  | `instance_reducible
+  | `match_pattern
+  | `refl
+  | `symm
+  | `congr
+  | `csimp
+  | `deprecated_arg
+  | `inherit_doc
+  | `implemented_by => true
+  | _ => false
+
+private def isClosedSyntaxInertAttr (attrInst : Lean.Syntax) : Bool :=
+  if attrInst.getKind != ``Lean.Parser.Term.attrInstance || attrInst.getNumArgs < 2 then
+    false
+  else
+    let attr := attrInst[1]
+    let k := attr.getKind
+    if k == ``Lean.Parser.Attr.simple then
+      attr.getNumArgs >= 1 && attr[0].isIdent &&
+        isClosedSyntaxInertSimpleAttrName attr[0].getId.eraseMacroScopes
+    else
+      k == ``Lean.Parser.Attr.simp ||
+      k == ``Lean.Parser.Attr.ext ||
+      k == ``Lean.Parser.Attr.grind ||
+      k == ``Lean.deprecated ||
+      k == ``Lean.Parser.Attr.«class» ||
+      k == ``Lean.Parser.Attr.«instance» ||
+      k == ``Lean.Parser.Attr.default_instance ||
+      k == ``Lean.Parser.Attr.«specialize» ||
+      k == ``Lean.Parser.Attr.extern ||
+      k == ``Lean.Parser.Attr.«export» ||
+      k == ``Lean.Parser.Attr.recursor
+
+private def isBuiltinDerivingClass (canonical : Lean.Name) : Bool :=
+  match canonical with
+  | `Repr
+  | `BEq
+  | `DecidableEq
+  | `Inhabited
+  | ``Hashable
+  | `Ord
+  | `Nonempty
+  | ``ReflBEq
+  | ``LawfulBEq
+  | `SizeOf
+  | ``Lean.ToJson
+  | ``Lean.FromJson
+  | ``Lean.ToExpr => true
+  | _ => false
+
+private def nameHasSuffix (full suffix : Lean.Name) : Bool :=
+  match suffix with
+  | .anonymous => true
+  | .str sp ss =>
+    match full with
+    | .str fp fs => fs == ss && nameHasSuffix fp sp
+    | _ => false
+  | .num sp sk =>
+    match full with
+    | .num fp fk => fk == sk && nameHasSuffix fp sp
+    | _ => false
+
+private def hasInstNameComponent : Lean.Name → Bool
+  | .anonymous => false
+  | .str p s => s.startsWith "inst" || hasInstNameComponent p
+  | .num p _ => hasInstNameComponent p
+
+private def hasAncestorPrefix (prefixes : Std.HashSet Lean.Name) : Lean.Name → Bool
+  | .anonymous => false
+  | n@(.str p _) => prefixes.contains n || hasAncestorPrefix prefixes p
+  | n@(.num p _) => prefixes.contains n || hasAncestorPrefix prefixes p
+
+private structure FastLocalState where
+  skippedAnyDecl : Bool := false
+  localSkippedNs : Std.HashSet Lean.Name := {}
+  skippedDeclPrefixes : Std.HashSet Lean.Name := {}
+  hasSkippedGeneratedInst : Bool := false
+  droppedOpenedIdents : Std.HashSet Lean.Name := {}
+  deriving Inhabited
+
+private def isPotentialLocalSkippedNs (localSt : FastLocalState) (cand : Lean.Name) : Bool :=
+  localSt.localSkippedNs.contains cand ||
+  hasAncestorPrefix localSt.skippedDeclPrefixes cand ||
+  (localSt.hasSkippedGeneratedInst && hasInstNameComponent cand)
+
+private def resolveScopeDepth? (isNs : Lean.Name → Bool) (n currNs : Lean.Name) :
+    Option (Lean.Name × Nat) :=
+  match currNs with
+  | .str p _ =>
+    if isNs (currNs ++ n) then some (currNs ++ n, currNs.getNumParts)
+    else resolveScopeDepth? isNs n p
+  | .anonymous =>
+    let n' := n.replacePrefix `_root_ .anonymous
+    if isNs n' then some (n', 0) else none
+  | _ => none
+
+private def resolveNameSetUsingOpenDecls (isNs : Lean.Name → Bool)
+    (n : Lean.Name) : List Lean.OpenDecl → List Lean.Name
+  | [] => []
+  | Lean.OpenDecl.simple ns exs :: ds =>
+    if isNs (ns ++ n) && !exs.contains n then
+      (ns ++ n) :: resolveNameSetUsingOpenDecls isNs n ds
+    else
+      resolveNameSetUsingOpenDecls isNs n ds
+  | _ :: ds => resolveNameSetUsingOpenDecls isNs n ds
+
+private def resolveFullNamespace (env : Lean.Environment) (dropped : Std.HashSet Lean.Name)
+    (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (id : Lean.Name) : List Lean.Name :=
+  let envScope? := resolveScopeDepth? env.isNamespace id currNs
+  let dropScope? := resolveScopeDepth? dropped.contains id currNs
+  let bestScope? : Option Lean.Name := match envScope?, dropScope? with
+    | some (e, de), some (d, dd) => if dd > de then some d else some e
+    | some (e, _), none => some e
+    | none, some (d, _) => some d
+    | none, none => none
+  let opens := resolveNameSetUsingOpenDecls (fun n => env.isNamespace n || dropped.contains n)
+    id openDecls
+  match bestScope? with
+  | some s => s :: opens
+  | none => opens
+
+private def hitsLocalSkipped (localSt : FastLocalState) (currNs : Lean.Name)
+    (openDecls : List Lean.OpenDecl) (id : Lean.Name) : Bool :=
+  let isPot := isPotentialLocalSkippedNs localSt
+  (resolveScopeDepth? isPot id currNs).isSome ||
+  !(resolveNameSetUsingOpenDecls isPot id openDecls).isEmpty
+
+private def isClosedSyntaxInertDerivingClass (clsStx : Lean.Syntax)
+    (env : Lean.Environment) (opts : Lean.Options) (currNs : Lean.Name)
+    (openDecls : List Lean.OpenDecl) (dropped : Std.HashSet Lean.Name)
+    (localSt : FastLocalState) (droppedOpenedIdents : Std.HashSet Lean.Name)
+    (handlers : Lean.NameMap (List Lean.Elab.DerivingHandler)) : Bool :=
+  if clsStx.getKind != ``Lean.Parser.Command.derivingClass || clsStx.getNumArgs < 2 then
+    false
+  else if !clsStx[1].isIdent then
+    false
+  else
+    let rawId := clsStx[1].getId.eraseMacroScopes
+    if droppedOpenedIdents.contains rawId then
+      false
+    else if hitsLocalSkipped localSt currNs openDecls rawId then
+      false
+    else if (resolveScopeDepth? dropped.contains rawId currNs).isSome ||
+        !(resolveNameSetUsingOpenDecls dropped.contains rawId openDecls).isEmpty then
+      false
+    else
+      match Lean.ResolveName.resolveGlobalName env opts currNs openDecls clsStx[1].getId with
+      | [(canonical, [])] =>
+        if !isBuiltinDerivingClass canonical then
+          false
+        else if (handlers.find? canonical).map (·.length) != some 1 then
+          false
+        else
+          let suffixNoRoot := rawId.replacePrefix `_root_ .anonymous
+          handlers.foldl (init := true) fun ok k _ =>
+            ok && (k == canonical || !nameHasSuffix k suffixNoRoot)
+      | _ => false
+
+private def isClosedSyntaxInertDeclInnerKind (k : Lean.SyntaxNodeKind) : Bool :=
+  k == ``Lean.Parser.Command.«abbrev» ||
+  k == ``Lean.Parser.Command.definition ||
+  k == ``Lean.Parser.Command.«theorem» ||
+  k == ``Lean.Parser.Command.«opaque» ||
+  k == ``Lean.Parser.Command.«instance» ||
+  k == ``Lean.Parser.Command.«axiom» ||
+  k == ``Lean.Parser.Command.«example» ||
+  k == ``Lean.Parser.Command.«inductive» ||
+  k == ``Lean.Parser.Command.«coinductive» ||
+  k == ``Lean.Parser.Command.classInductive ||
+  k == ``Lean.Parser.Command.«structure»
+
+private def isPlainMarkdownModuleDoc (cmd : Lean.Syntax) : Bool :=
+  cmd.getKind == ``Lean.Parser.Command.moduleDoc &&
+    cmd.getNumArgs >= 2 &&
+    cmd[1].getKind == ``Lean.Parser.Command.commentBody
+
+private def resolveOpenExplicitTarget? (env : Lean.Environment) (opts : Lean.Options)
+    (nss : List Lean.Name) (fromId : Lean.Name) : Option Lean.Name := Id.run do
+  let mut hits : Array Lean.Name := #[]
+  for ns in nss do
+    let candidate := ns ++ fromId
+    if env.contains candidate then
+      hits := hits.push candidate
+    else
+      match Lean.ResolveName.resolveGlobalName env opts .anonymous [] candidate with
+      | [(target, [])] => hits := hits.push target
+      | _ => pure ()
+  if hits.size == 1 then
+    hits[0]?
+  else
+    none
+
+private def checkOpenDeclInScope (env : Lean.Environment) (opts : Lean.Options)
+    (currNs : Lean.Name)
+    (parsedOpen trueOpen : List Lean.OpenDecl) (dropped : Std.HashSet Lean.Name)
+    (localSt : FastLocalState) (droppedOpened : Std.HashSet Lean.Name)
+    (scopedPrefixes scopedHookNamespaces : Std.HashSet Lean.Name) (decl : Lean.Syntax) :
+    Option (List Lean.OpenDecl × List Lean.OpenDecl × Std.HashSet Lean.Name) := Id.run do
+  let dk := decl.getKind
+  let mut curParsed := parsedOpen
+  let mut curTrue := trueOpen
+  let mut curDroppedOpened := droppedOpened
+  if dk == ``Lean.Parser.Command.openSimple then
+    if decl.getNumArgs < 1 then return none
+    for idStx in decl[0].getArgs do
+      if !idStx.isIdent then return none
+      let id := idStx.getId.eraseMacroScopes
+      if hitsLocalSkipped localSt currNs curTrue id then return none
+      let parseRes := Lean.ResolveName.resolveNamespace env currNs curParsed id
+      let trueRes := resolveFullNamespace env dropped currNs curTrue id
+      if trueRes.isEmpty || trueRes.any scopedHookNamespaces.contains then return none
+      if parseRes == trueRes then
+        for ns in trueRes do
+          curParsed := Lean.OpenDecl.simple ns [] :: curParsed
+          curTrue := Lean.OpenDecl.simple ns [] :: curTrue
+      else if parseRes.isEmpty && !trueRes.any scopedPrefixes.contains then
+        for ns in trueRes do
+          curTrue := Lean.OpenDecl.simple ns [] :: curTrue
+      else
+        return none
+    return some (curParsed, curTrue, curDroppedOpened)
+  else if dk == ``Lean.Parser.Command.openScoped then
+    if decl.getNumArgs < 2 then return none
+    for idStx in decl[1].getArgs do
+      if !idStx.isIdent then return none
+      let id := idStx.getId.eraseMacroScopes
+      if hitsLocalSkipped localSt currNs curTrue id then return none
+      let parseRes := Lean.ResolveName.resolveNamespace env currNs curParsed id
+      let trueRes := resolveFullNamespace env dropped currNs curTrue id
+      if trueRes.isEmpty || trueRes.any scopedHookNamespaces.contains then return none
+      if parseRes != trueRes && !(parseRes.isEmpty && !trueRes.any scopedPrefixes.contains) then
+        return none
+    return some (curParsed, curTrue, curDroppedOpened)
+  else if dk == ``Lean.Parser.Command.openOnly then
+    if decl.getNumArgs < 3 || !decl[0].isIdent then return none
+    let id := decl[0].getId.eraseMacroScopes
+    if hitsLocalSkipped localSt currNs curTrue id then return none
+    let parseRes := Lean.ResolveName.resolveNamespace env currNs curParsed id
+    let trueRes := resolveFullNamespace env dropped currNs curTrue id
+    if trueRes.isEmpty then return none
+    if parseRes != trueRes && !parseRes.isEmpty then return none
+    for item in decl[2].getArgs do
+      if !item.isIdent then return none
+      let itemId := item.getId.eraseMacroScopes
+      if parseRes == trueRes then
+        match resolveOpenExplicitTarget? env opts trueRes itemId with
+        | some target =>
+          curParsed := Lean.OpenDecl.explicit itemId target :: curParsed
+          curTrue := Lean.OpenDecl.explicit itemId target :: curTrue
+        | none => return none
+      else
+        curDroppedOpened := curDroppedOpened.insert itemId
+        for ns in trueRes do
+          curTrue := Lean.OpenDecl.explicit itemId (ns ++ itemId) :: curTrue
+    return some (curParsed, curTrue, curDroppedOpened)
+  else if dk == ``Lean.Parser.Command.openHiding then
+    if decl.getNumArgs < 3 || !decl[0].isIdent then return none
+    if !decl[2].getArgs.all (·.isIdent) then return none
+    let id := decl[0].getId.eraseMacroScopes
+    if hitsLocalSkipped localSt currNs curTrue id then return none
+    let parseRes := Lean.ResolveName.resolveNamespace env currNs curParsed id
+    let trueRes := resolveFullNamespace env dropped currNs curTrue id
+    match trueRes with
+    | [ns] =>
+      if scopedHookNamespaces.contains ns then return none
+      if parseRes != trueRes && !(parseRes.isEmpty && !scopedPrefixes.contains ns) then
+        return none
+      let exs := decl[2].getArgs.map (·.getId.eraseMacroScopes) |>.toList
+      if parseRes == trueRes then
+        curParsed := Lean.OpenDecl.simple ns exs :: curParsed
+      curTrue := Lean.OpenDecl.simple ns exs :: curTrue
+      return some (curParsed, curTrue, curDroppedOpened)
+    | _ => return none
+  else if dk == ``Lean.Parser.Command.openRenaming then
+    if decl.getNumArgs < 3 || !decl[0].isIdent then return none
+    let id := decl[0].getId.eraseMacroScopes
+    if hitsLocalSkipped localSt currNs curTrue id then return none
+    let parseRes := Lean.ResolveName.resolveNamespace env currNs curParsed id
+    let trueRes := resolveFullNamespace env dropped currNs curTrue id
+    match trueRes with
+    | [ns] =>
+      if parseRes != trueRes && !parseRes.isEmpty then return none
+      for item in decl[2].getSepArgs do
+        if item.getKind != ``Lean.Parser.Command.openRenamingItem ||
+            item.getNumArgs < 3 || !item[0].isIdent || !item[2].isIdent then
+          return none
+        let fromId := item[0].getId.eraseMacroScopes
+        let toId := item[2].getId.eraseMacroScopes
+        if parseRes == trueRes then
+          match resolveOpenExplicitTarget? env opts [ns] fromId with
+          | some target =>
+            curParsed := Lean.OpenDecl.explicit toId target :: curParsed
+            curTrue := Lean.OpenDecl.explicit toId target :: curTrue
+          | none => return none
+        else
+          curDroppedOpened := curDroppedOpened.insert toId
+          curTrue := Lean.OpenDecl.explicit toId (ns ++ fromId) :: curTrue
+      return some (curParsed, curTrue, curDroppedOpened)
+    | _ => return none
+  else
+    return none
+
+private def expandMacroEntriesStrict (env : Lean.Environment)
+    (sysrootMacroDecls : Std.HashSet Lean.Name)
+    (scopedMacroKinds : Std.HashSet Lean.SyntaxNodeKind) (onlyNonCore : Bool)
+    (stx : Lean.Syntax) : Lean.MacroM (Option Lean.Syntax) := do
+  if scopedMacroKinds.contains stx.getKind then
+    throw (Lean.Macro.Exception.error .missing "scoped macro expansion")
+  let entries := Lean.Elab.macroAttribute.getEntries env stx.getKind
+  let mut nonCoreMatch? : Option Lean.Syntax := none
+  for e in entries do
+    let isCore := e.isBuiltin || sysrootMacroDecls.contains e.declName
+    if !isCore then
+      try
+        let stx' ← Lean.withFreshMacroScope (e.value stx)
+        if nonCoreMatch?.isSome then
+          throw (Lean.Macro.Exception.error .missing "ambiguous non-core macro expansion")
+        nonCoreMatch? := some stx'
+      catch
+        | Lean.Macro.Exception.unsupportedSyntax => pure ()
+        | ex => throw ex
+  if let some stx' := nonCoreMatch? then
+    for e in entries do
+      if !e.isBuiltin && sysrootMacroDecls.contains e.declName then
+        try
+          let _ ← Lean.withFreshMacroScope (e.value stx)
+          throw (Lean.Macro.Exception.error .missing "ambiguous macro expansion")
+        catch
+          | Lean.Macro.Exception.unsupportedSyntax => pure ()
+          | ex => throw ex
+    return some stx'
+  if onlyNonCore then
+    return none
+  for e in entries do
+    let isCore := e.isBuiltin || sysrootMacroDecls.contains e.declName
+    if isCore then
+      try
+        let stx' ← Lean.withFreshMacroScope (e.value stx)
+        return some stx'
+      catch
+        | Lean.Macro.Exception.unsupportedSyntax => pure ()
+        | ex => throw ex
+  return none
+
+private def mkPureMacroCtx (env : Lean.Environment) (opts : Lean.Options)
+    (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (incompleteEnv : Bool)
+    (sysrootMacroDecls : Std.HashSet Lean.Name)
+    (scopedMacroKinds : Std.HashSet Lean.SyntaxNodeKind) :
+    Lean.Macro.Context :=
+  let methods := Lean.Macro.mkMethods {
+    expandMacro? := expandMacroEntriesStrict env sysrootMacroDecls scopedMacroKinds false
+    hasDecl := fun declName => do
+      if incompleteEnv then
+        throw (Lean.Macro.Exception.error .missing "env-dependent macro")
+      let env := env.setExporting false
+      return env.contains (Lean.mkPrivateName env declName) ||
+        env.contains (Lean.privateToUserName declName)
+    getCurrNamespace := return currNs
+    resolveNamespace := fun n => do
+      if incompleteEnv then
+        throw (Lean.Macro.Exception.error .missing "env-dependent macro")
+      return Lean.ResolveName.resolveNamespace env currNs openDecls n
+    resolveGlobalName := fun n => do
+      if incompleteEnv then
+        throw (Lean.Macro.Exception.error .missing "env-dependent macro")
+      return Lean.ResolveName.resolveGlobalName env opts currNs openDecls n
+  }
+  {
+    methods := methods
+    quotContext := `NoComments.FastPath
+    currMacroScope := 1
+    ref := .missing
+  }
+
+private def tryExpandMacrosPure (env : Lean.Environment) (opts : Lean.Options)
+    (currNs : Lean.Name) (openDecls : List Lean.OpenDecl) (incompleteEnv : Bool)
+    (sysrootMacroDecls : Std.HashSet Lean.Name)
+    (scopedMacroKinds : Std.HashSet Lean.SyntaxNodeKind) (onlyNonCore : Bool)
+    (stx : Lean.Syntax) : Except Unit (Option Lean.Syntax) :=
+  let ctx := mkPureMacroCtx env opts currNs openDecls incompleteEnv sysrootMacroDecls scopedMacroKinds
+  let action := expandMacroEntriesStrict env sysrootMacroDecls scopedMacroKinds onlyNonCore stx
+  match (action ctx).run default with
+  | .ok res _ => .ok res
+  | .error Lean.Macro.Exception.unsupportedSyntax _ => .ok none
+  | .error (Lean.Macro.Exception.error _ _) _ => .error ()
+
+private def maxFastMacroExpandDepth : Nat := 64
+
+private def isTacticBlockKind (k : Lean.SyntaxNodeKind) : Bool :=
+  k == ``Lean.Parser.Term.byTactic ||
+  k == ``Lean.Parser.Term.byTactic' ||
+  k == ``Lean.Parser.Term.binderTactic ||
+  k == ``Lean.Parser.Command.monotonicityBy ||
+  k == ``Lean.Parser.Tactic.tacticSeq ||
+  k == ``Lean.Parser.Tactic.tacticSeq1Indented ||
+  k == ``Lean.Parser.Tactic.tacticSeqBracketed ||
+  k == ``Lean.Parser.Tactic.by?
+
+private def isQuotSyntax (stx : Lean.Syntax) : Bool :=
+  stx.isQuot ||
+  stx.getKind == ``Lean.Parser.Term.precheckedQuot ||
+  stx.getKind == ``Lean.Parser.Tactic.quotSeq
+
+private partial def checkSkippedSyntaxSafe (stx : Lean.Syntax) (skipElab : Bool)
+    (env : Lean.Environment) (opts : Lean.Options) (currNs : Lean.Name)
+    (parsedOpen trueOpen : List Lean.OpenDecl) (dropped : Std.HashSet Lean.Name)
+    (localSt : FastLocalState) (droppedOpened : Std.HashSet Lean.Name)
+    (hooks : FastPathEnvHooks) (handlers : Lean.NameMap (List Lean.Elab.DerivingHandler))
+    (incompleteEnv : Bool) (depth : Nat) : Bool :=
+  match stx with
+  | .node _ k args =>
+    if k == ``Lean.Parser.Command.versoCommentBody ||
+        k == ``Lean.Parser.Command.contractDeclVal ||
+        k == ``Lean.Parser.Command.computedFields then
+      false
+    else if incompleteEnv && isQuotSyntax stx then
+      false
+    else if k == ``Lean.Parser.Term.attrInstance then
+      if !isClosedSyntaxInertAttr stx || hooks.customMacroKinds.contains k then
+        false
+      else
+        let attr := stx[1]
+        let ak := attr.getKind
+        if ak == ``Lean.Parser.Attr.ext && hooks.hasCustomTacticOnCoreKind then
+          false
+        else if hooks.customMacroKinds.contains ak ||
+            (hooks.hasCustomTacticOnCoreKind && hooks.coreMacroKinds.contains ak) then
+          false
+        else
+          checkSkippedSyntaxSafe stx[0] false env opts currNs parsedOpen trueOpen dropped localSt
+            droppedOpened hooks handlers incompleteEnv depth &&
+          attr.getArgs.all fun a =>
+            checkSkippedSyntaxSafe a false env opts currNs parsedOpen trueOpen dropped localSt
+              droppedOpened hooks handlers incompleteEnv depth
+    else if k == ``Lean.Parser.Command.derivingClass then
+      !hooks.hasCustomTacticOnCoreKind &&
+      !hooks.customMacroKinds.contains k &&
+      isClosedSyntaxInertDerivingClass stx env opts currNs trueOpen dropped localSt
+        droppedOpened handlers
+    else if k == ``Lean.Parser.Term.«open» || k == ``Lean.Parser.Tactic.«open» then
+      if args.size < 4 || hooks.customMacroKinds.contains k ||
+          (!skipElab && hooks.customTacticElabKinds.contains k) then
+        false
+      else
+        match checkOpenDeclInScope env opts currNs parsedOpen trueOpen dropped localSt
+            droppedOpened hooks.scopedPrefixes hooks.scopedHookNamespaces args[1]! with
+        | none => false
+        | some (nextParsed, nextTrue, nextDroppedOpened) =>
+          checkSkippedSyntaxSafe args[3]! skipElab env opts currNs nextParsed nextTrue
+            dropped localSt nextDroppedOpened hooks handlers incompleteEnv depth
+    else if skipElab then
+      args.all fun a =>
+        checkSkippedSyntaxSafe a true env opts currNs parsedOpen trueOpen dropped localSt
+          droppedOpened hooks handlers incompleteEnv depth
+    else
+      if !opts.getBool `debug.byAsSorry false && hooks.hasCustomTacticOnCoreKind then
+        false
+      else if (k == ``Lean.Parser.Term.«set_option» || k == ``Lean.Parser.Tactic.«set_option») &&
+          hooks.hasCustomTacticOnCoreKind then
+        false
+      else if hooks.customTermElabKinds.contains k || hooks.customTacticElabKinds.contains k then
+        false
+      else if isTacticBlockKind k && hooks.hasCustomTacticOnCoreKind then
+        false
+      else
+        let shouldExpandNonCore := hooks.customMacroKinds.contains k
+        let shouldExpandCore := hooks.hasCustomTacticOnCoreKind && hooks.coreMacroKinds.contains k
+        if shouldExpandNonCore || shouldExpandCore then
+          match tryExpandMacrosPure env opts currNs trueOpen incompleteEnv
+              hooks.sysrootMacroDecls hooks.scopedMacroKinds (!shouldExpandCore) stx with
+          | .error () => false
+          | .ok (some expanded) =>
+            if depth == 0 then
+              false
+            else
+              checkSkippedSyntaxSafe expanded false env opts currNs parsedOpen trueOpen dropped
+                localSt droppedOpened hooks handlers incompleteEnv (depth - 1)
+          | .ok none =>
+            args.all fun a =>
+              checkSkippedSyntaxSafe a false env opts currNs parsedOpen trueOpen dropped localSt
+                droppedOpened hooks handlers incompleteEnv depth
+        else
+          args.all fun a =>
+            checkSkippedSyntaxSafe a false env opts currNs parsedOpen trueOpen dropped localSt
+              droppedOpened hooks handlers incompleteEnv depth
+  | .ident _ _ val _ =>
+    if !skipElab then
+      let clean := val.eraseMacroScopes
+      let noRoot := clean.replacePrefix `_root_ .anonymous
+      let isAutoParamIdent :=
+        noRoot == ``autoParam ||
+        (match clean with | .str _ "autoParam" => true | _ => false) ||
+        trueOpen.any fun
+          | .explicit aliasName target => aliasName == clean && target == ``autoParam
+          | _ => false
+      !isAutoParamIdent
+    else
+      true
+  | _ => true
+
+private def isValidNamespaceName : Lean.Name → Bool
+  | .anonymous => true
+  | .str p s => s != "_root_" && isValidNamespaceName p
+  | .num _ _ => false
+
+private def declExpandedNamespacePrefix? (decl : Lean.Syntax) : Except Unit (Option Lean.Name) :=
+  let dk := decl.getKind
+  let rawId? : Option Lean.Name :=
+    if dk == ``Lean.Parser.Command.«abbrev» ||
+        dk == ``Lean.Parser.Command.definition ||
+        dk == ``Lean.Parser.Command.«theorem» ||
+        dk == ``Lean.Parser.Command.«opaque» ||
+        dk == ``Lean.Parser.Command.«axiom» ||
+        dk == ``Lean.Parser.Command.«inductive» ||
+        dk == ``Lean.Parser.Command.classInductive ||
+        dk == ``Lean.Parser.Command.«structure» then
+      if decl.getNumArgs >= 2 then
+        some (Lean.Elab.expandDeclIdCore decl[1]).1
+      else
+        none
+    else if dk == ``Lean.Parser.Command.«instance» then
+      if decl.getNumArgs >= 4 && !decl[3].isNone then
+        some (Lean.Elab.expandDeclIdCore decl[3][0]).1
+      else
+        none
+    else
+      none
+  match rawId? with
+  | none => .ok none
+  | some rawId =>
+    let cleanId := rawId.eraseMacroScopes
+    if (`_root_).isPrefixOf cleanId then
+      if isValidNamespaceName (cleanId.replacePrefix `_root_ .anonymous) then
+        .ok none
+      else
+        .error ()
+    else
+      match cleanId with
+      | .str .anonymous _ => .ok none
+      | .str pre _ =>
+        if isValidNamespaceName pre then .ok (some pre) else .error ()
+      | _ => .error ()
+
+private def activatesHookedNamespace (currNs ns : Lean.Name)
+    (scopedHookNs : Std.HashSet Lean.Name) : Bool :=
+  let rec go : Lean.Name → Bool
+    | .anonymous => false
+    | n@(.str p _) => scopedHookNs.contains (currNs ++ n) || go p
+    | .num _ _ => true
+  go ns
+
+private def isClosedSyntaxInertDecl (cmd : Lean.Syntax)
+    (env : Lean.Environment) (opts : Lean.Options) (currNs : Lean.Name)
+    (parsedOpen trueOpen : List Lean.OpenDecl) (dropped : Std.HashSet Lean.Name)
+    (localSt : FastLocalState) (droppedOpened : Std.HashSet Lean.Name)
+    (hooks : FastPathEnvHooks) (handlers : Lean.NameMap (List Lean.Elab.DerivingHandler))
+    (incompleteEnv : Bool) : Bool :=
+  if cmd.getKind != ``Lean.Parser.Command.declaration ||
+      cmd.getNumArgs != 2 ||
+      cmd[0].getKind != ``Lean.Parser.Command.declModifiers ||
+      !isClosedSyntaxInertDeclInnerKind cmd[1].getKind then
+    false
+  else
+    let decl := cmd[1]
+    match declExpandedNamespacePrefix? decl with
+    | .error () => false
+    | .ok expandedPre? =>
+      let (hooked, effectiveCurrNs) := match expandedPre? with
+        | none => (false, currNs)
+        | some pre => (activatesHookedNamespace currNs pre hooks.scopedHookNamespaces, currNs ++ pre)
+      if hooked then
+        false
+      else
+        let byAsSorry := opts.getBool `debug.byAsSorry false
+        if byAsSorry &&
+            decl.getKind == ``Lean.Parser.Command.«theorem» &&
+            decl.getNumArgs >= 4 &&
+            decl[3].getKind == ``Lean.Parser.Command.declValSimple &&
+            decl[3].getNumArgs >= 2 &&
+            decl[3][1].getKind == ``Lean.Parser.Term.byTactic then
+          let modOk := checkSkippedSyntaxSafe cmd[0] false env opts effectiveCurrNs parsedOpen trueOpen
+            dropped localSt droppedOpened hooks handlers incompleteEnv maxFastMacroExpandDepth
+          let headOk := Id.run do
+            for i in [:3] do
+              if !checkSkippedSyntaxSafe decl[i]! false env opts effectiveCurrNs parsedOpen trueOpen
+                  dropped localSt droppedOpened hooks handlers incompleteEnv maxFastMacroExpandDepth then
+                return false
+            return true
+          let byOk := checkSkippedSyntaxSafe decl[3][1] true env opts effectiveCurrNs parsedOpen trueOpen
+            dropped localSt droppedOpened hooks handlers incompleteEnv maxFastMacroExpandDepth
+          let tailOk := Id.run do
+            let dv := decl[3]
+            for i in [2:dv.getNumArgs] do
+              if !checkSkippedSyntaxSafe dv[i]! false env opts effectiveCurrNs parsedOpen trueOpen
+                  dropped localSt droppedOpened hooks handlers incompleteEnv maxFastMacroExpandDepth then
+                return false
+            return true
+          modOk && headOk && byOk && tailOk
+        else
+          checkSkippedSyntaxSafe cmd[0] false env opts effectiveCurrNs parsedOpen trueOpen
+            dropped localSt droppedOpened hooks handlers incompleteEnv maxFastMacroExpandDepth &&
+          checkSkippedSyntaxSafe decl false env opts effectiveCurrNs parsedOpen trueOpen
+            dropped localSt droppedOpened hooks handlers incompleteEnv maxFastMacroExpandDepth
+
+private def isSetOptionValueCompatible (valStx : Lean.Syntax) (defVal : Lean.DataValue) : Bool :=
+  match defVal with
+  | .ofBool _ =>
+    match valStx with
+    | .atom _ "true" | .atom _ "false" => true
+    | _ => false
+  | .ofNat _ => valStx.isNatLit?.isSome
+  | .ofString _ => valStx.isStrLit?.isSome
+  | _ => false
+
+private def applyInSetOption (opts : Lean.Options) (optName : Lean.Name)
+    (valStx : Lean.Syntax) : Lean.Options :=
+  match valStx with
+  | .atom _ "true" => opts.setBool optName true
+  | .atom _ "false" => opts.setBool optName false
+  | _ =>
+    if let some n := valStx.isNatLit? then opts.set optName n
+    else if let some s := valStx.isStrLit? then opts.set optName s
+    else opts
+
+private partial def isClosedSyntaxInertInCmd (cmd : Lean.Syntax)
+    (env : Lean.Environment) (opts : Lean.Options) (currNs : Lean.Name)
+    (parsedOpen trueOpen : List Lean.OpenDecl)
+    (dropped : Std.HashSet Lean.Name) (localSt : FastLocalState)
+    (droppedOpened : Std.HashSet Lean.Name) (hooks : FastPathEnvHooks)
+    (handlers : Lean.NameMap (List Lean.Elab.DerivingHandler))
+    (optionDecls : Lean.OptionDecls) (incompleteEnv : Bool) : Bool :=
+  if isClosedSyntaxInertDecl cmd env opts currNs parsedOpen trueOpen dropped localSt
+        droppedOpened hooks handlers incompleteEnv ||
+      isPlainMarkdownModuleDoc cmd then
+    true
+  else if cmd.getKind == ``Lean.Parser.Command.«in» && cmd.getNumArgs >= 3 then
+    let lhs := cmd[0]
+    let rhs := cmd[2]
+    let lk := lhs.getKind
+    if lk == ``Lean.Parser.Command.«open» then
+      if lhs.getNumArgs < 2 then
+        false
+      else
+        match checkOpenDeclInScope env opts currNs parsedOpen trueOpen dropped localSt
+            droppedOpened hooks.scopedPrefixes hooks.scopedHookNamespaces lhs[1] with
+        | none => false
+        | some (nextParsed, nextTrue, nextDroppedOpened) =>
+          isClosedSyntaxInertInCmd rhs env opts currNs nextParsed nextTrue dropped localSt
+            nextDroppedOpened hooks handlers optionDecls incompleteEnv
+    else if lk == ``Lean.Parser.Command.«set_option» then
+      if lhs.getNumArgs >= 4 && lhs[1].isIdent then
+        let optName := lhs[1].getId.eraseMacroScopes
+        match optionDecls.find? optName with
+        | some decl =>
+          if isSetOptionValueCompatible lhs[3] decl.defValue then
+            let nextOpts := applyInSetOption opts optName lhs[3]
+            isClosedSyntaxInertInCmd rhs env nextOpts currNs parsedOpen trueOpen dropped localSt
+              droppedOpened hooks handlers optionDecls incompleteEnv
+          else
+            false
+        | none => false
+      else
+        false
+    else if lk == ``Lean.Parser.Command.«variable» || lk == ``Lean.Parser.Command.omit then
+      checkSkippedSyntaxSafe lhs false env opts currNs parsedOpen trueOpen dropped localSt
+        droppedOpened hooks handlers incompleteEnv maxFastMacroExpandDepth &&
+        isClosedSyntaxInertInCmd rhs env opts currNs parsedOpen trueOpen dropped localSt
+          droppedOpened hooks handlers optionDecls incompleteEnv
+    else if lk == ``Lean.Parser.Command.include ||
+        lk == ``Lean.Parser.Command.«universe» then
+      isClosedSyntaxInertInCmd rhs env opts currNs parsedOpen trueOpen dropped localSt
+        droppedOpened hooks handlers optionDecls incompleteEnv
+    else
+      false
+  else
+    false
+
+private partial def hasDerivingClass : Lean.Syntax → Bool
+  | .node _ k args =>
+    k == ``Lean.Parser.Command.derivingClass || args.any hasDerivingClass
+  | _ => false
+
+private partial def recordSkippedCmdNamespaces (cmd : Lean.Syntax) (currNs : Lean.Name)
+    (st : FastLocalState) : FastLocalState :=
+  let st := { st with skippedAnyDecl := true }
+  if cmd.getKind == ``Lean.Parser.Command.«in» && cmd.getNumArgs >= 3 then
+    recordSkippedCmdNamespaces cmd[2] currNs st
+  else if cmd.getKind == ``Lean.Parser.Command.declaration && cmd.getNumArgs == 2 then
+    let decl := cmd[1]
+    let dk := decl.getKind
+    let namedDecl :=
+      dk == ``Lean.Parser.Command.«abbrev» ||
+      dk == ``Lean.Parser.Command.definition ||
+      dk == ``Lean.Parser.Command.«theorem» ||
+      dk == ``Lean.Parser.Command.«opaque» ||
+      dk == ``Lean.Parser.Command.«axiom» ||
+      dk == ``Lean.Parser.Command.«inductive» ||
+      dk == ``Lean.Parser.Command.«coinductive» ||
+      dk == ``Lean.Parser.Command.classInductive ||
+      dk == ``Lean.Parser.Command.«structure»
+    if namedDecl && decl.getNumArgs >= 2 then
+      let (rawId, _) := Lean.Elab.expandDeclIdCore decl[1]
+      let cleanId := rawId.eraseMacroScopes
+      let fullName :=
+        if (`_root_).isPrefixOf cleanId then cleanId.replacePrefix `_root_ .anonymous
+        else currNs ++ cleanId
+      {
+        st with
+        localSkippedNs := insertNamePrefixes st.localSkippedNs fullName
+        skippedDeclPrefixes := st.skippedDeclPrefixes.insert fullName
+        hasSkippedGeneratedInst := st.hasSkippedGeneratedInst || hasDerivingClass decl
+      }
+    else if dk == ``Lean.Parser.Command.«instance» then
+      if decl.getNumArgs >= 4 && !decl[3].isNone then
+        let (rawId, _) := Lean.Elab.expandDeclIdCore decl[3][0]
+        let cleanId := rawId.eraseMacroScopes
+        let fullName :=
+          if (`_root_).isPrefixOf cleanId then cleanId.replacePrefix `_root_ .anonymous
+          else currNs ++ cleanId
+        {
+          st with
+          localSkippedNs := insertNamePrefixes st.localSkippedNs fullName
+          skippedDeclPrefixes := st.skippedDeclPrefixes.insert fullName
+          hasSkippedGeneratedInst := st.hasSkippedGeneratedInst || hasDerivingClass decl
+        }
+      else
+        { st with hasSkippedGeneratedInst := true }
+    else if dk == ``Lean.Parser.Command.«example» then
+      let exName := currNs ++ `_example
+      {
+        st with
+        localSkippedNs := insertNamePrefixes st.localSkippedNs exName
+        skippedDeclPrefixes := st.skippedDeclPrefixes.insert exName
+      }
+    else
+      st
+  else
+    st
+
+private inductive OpenClassification where
+  | elabDirectly
+  | applyReduced (newOpenDecls : List Lean.OpenDecl) (toActivate : Array Lean.Name)
+      (extraDroppedOpened : Std.HashSet Lean.Name)
+  | needFallback
+
+private def classifyStandaloneOpen (env : Lean.Environment) (currNs : Lean.Name)
+    (openDecls : List Lean.OpenDecl) (usedReducedEnv : Bool)
+    (dropped : Std.HashSet Lean.Name) (localSt : FastLocalState)
+    (scopedPrefixes : Std.HashSet Lean.Name) (openCmd : Lean.Syntax) :
+    OpenClassification := Id.run do
+  if openCmd.getKind != ``Lean.Parser.Command.«open» || openCmd.getNumArgs < 2 then
+    return .needFallback
+  let decl := openCmd[1]
+  let dk := decl.getKind
+  let mut curOpen := openDecls
+  let mut toActivate : Array Lean.Name := #[]
+  let mut extraDroppedOpened : Std.HashSet Lean.Name := {}
+  let mut usedDropped := false
+  if dk == ``Lean.Parser.Command.openSimple then
+    if decl.getNumArgs < 1 then return .needFallback
+    for idStx in decl[0].getArgs do
+      if !idStx.isIdent then return .needFallback
+      let id := idStx.getId.eraseMacroScopes
+      if hitsLocalSkipped localSt currNs curOpen id then return .needFallback
+      let envRes := Lean.ResolveName.resolveNamespace env currNs curOpen id
+      let fullRes := resolveFullNamespace env dropped currNs curOpen id
+      if fullRes.isEmpty then return .needFallback
+      if envRes == fullRes then
+        for ns in fullRes do
+          curOpen := Lean.OpenDecl.simple ns [] :: curOpen
+          toActivate := toActivate.push ns
+      else if usedReducedEnv && envRes.isEmpty && !fullRes.any scopedPrefixes.contains then
+        usedDropped := true
+        for ns in fullRes do
+          curOpen := Lean.OpenDecl.simple ns [] :: curOpen
+      else
+        return .needFallback
+    if usedDropped then
+      return .applyReduced curOpen toActivate extraDroppedOpened
+    else
+      return .elabDirectly
+  else if dk == ``Lean.Parser.Command.openScoped then
+    if decl.getNumArgs < 2 then return .needFallback
+    for idStx in decl[1].getArgs do
+      if !idStx.isIdent then return .needFallback
+      let id := idStx.getId.eraseMacroScopes
+      if hitsLocalSkipped localSt currNs curOpen id then return .needFallback
+      let envRes := Lean.ResolveName.resolveNamespace env currNs curOpen id
+      let fullRes := resolveFullNamespace env dropped currNs curOpen id
+      if fullRes.isEmpty then return .needFallback
+      if envRes == fullRes then
+        for ns in fullRes do
+          toActivate := toActivate.push ns
+      else if usedReducedEnv && envRes.isEmpty && !fullRes.any scopedPrefixes.contains then
+        usedDropped := true
+      else
+        return .needFallback
+    if usedDropped then
+      return .applyReduced curOpen toActivate extraDroppedOpened
+    else
+      return .elabDirectly
+  else if dk == ``Lean.Parser.Command.openOnly then
+    if decl.getNumArgs < 3 || !decl[0].isIdent then return .needFallback
+    let id := decl[0].getId.eraseMacroScopes
+    if hitsLocalSkipped localSt currNs curOpen id then return .needFallback
+    let envRes := Lean.ResolveName.resolveNamespace env currNs curOpen id
+    let fullRes := resolveFullNamespace env dropped currNs curOpen id
+    if fullRes.isEmpty then return .needFallback
+    if envRes == fullRes then
+      return .elabDirectly
+    else if usedReducedEnv && envRes.isEmpty then
+      for item in decl[2].getArgs do
+        if !item.isIdent then return .needFallback
+        let itemId := item.getId.eraseMacroScopes
+        extraDroppedOpened := extraDroppedOpened.insert itemId
+        for ns in fullRes do
+          curOpen := Lean.OpenDecl.explicit itemId (ns ++ itemId) :: curOpen
+      return .applyReduced curOpen toActivate extraDroppedOpened
+    else
+      return .needFallback
+  else if dk == ``Lean.Parser.Command.openHiding then
+    if decl.getNumArgs < 3 || !decl[0].isIdent then return .needFallback
+    if !decl[2].getArgs.all (·.isIdent) then return .needFallback
+    let id := decl[0].getId.eraseMacroScopes
+    if hitsLocalSkipped localSt currNs curOpen id then return .needFallback
+    let envRes := Lean.ResolveName.resolveNamespace env currNs curOpen id
+    let fullRes := resolveFullNamespace env dropped currNs curOpen id
+    match fullRes with
+    | [ns] =>
+      if envRes == fullRes then
+        return .elabDirectly
+      else if usedReducedEnv && envRes.isEmpty && !scopedPrefixes.contains ns then
+        let exs := decl[2].getArgs.map (·.getId.eraseMacroScopes) |>.toList
+        curOpen := Lean.OpenDecl.simple ns exs :: curOpen
+        return .applyReduced curOpen toActivate extraDroppedOpened
+      else
+        return .needFallback
+    | _ => return .needFallback
+  else if dk == ``Lean.Parser.Command.openRenaming then
+    if decl.getNumArgs < 3 || !decl[0].isIdent then return .needFallback
+    let id := decl[0].getId.eraseMacroScopes
+    if hitsLocalSkipped localSt currNs curOpen id then return .needFallback
+    let envRes := Lean.ResolveName.resolveNamespace env currNs curOpen id
+    let fullRes := resolveFullNamespace env dropped currNs curOpen id
+    match fullRes with
+    | [ns] =>
+      if envRes == fullRes then
+        return .elabDirectly
+      else if usedReducedEnv && envRes.isEmpty then
+        for item in decl[2].getSepArgs do
+          if item.getKind != ``Lean.Parser.Command.openRenamingItem ||
+              item.getNumArgs < 3 || !item[0].isIdent || !item[2].isIdent then
+            return .needFallback
+          let fromId := item[0].getId.eraseMacroScopes
+          let toId := item[2].getId.eraseMacroScopes
+          extraDroppedOpened := extraDroppedOpened.insert toId
+          curOpen := Lean.OpenDecl.explicit toId (ns ++ fromId) :: curOpen
+        return .applyReduced curOpen toActivate extraDroppedOpened
+      else
+        return .needFallback
+    | _ => return .needFallback
+  else
+    return .needFallback
+
+private inductive FastCollectResult where
+  | ok (ranges : Array Core.CommandRange)
+  | fallbackFull
+
+private partial def collectFrontendCommandsFast (inputCtx : Lean.Parser.InputContext)
+    (usedReducedEnv : Bool) (dropped : Std.HashSet Lean.Name)
+    (hooks : FastPathEnvHooks)
+    (handlers : Lean.NameMap (List Lean.Elab.DerivingHandler))
+    (optionDecls : Lean.OptionDecls)
+    (localSt : FastLocalState) (acc : Array Core.CommandRange) :
+    Lean.Elab.Frontend.FrontendM FastCollectResult := do
+  let stBefore ← get
+  let prevPos := stBefore.parserState.pos
+  let pmCtx := mkParserCtx inputCtx stBefore.commandState
+  let (cmd, ps, parseMsgs) :=
+    Lean.Parser.parseCommand inputCtx pmCtx.toParserModuleContext stBefore.parserState .empty
+  if parseMsgs.hasErrors then
+    return .fallbackFull
+  modify fun s => {
+    s with
+    cmdPos := prevPos
+    parserState := ps
+  }
+  let nextPos := ps.pos
+  let acc := acc.push { ctx := pmCtx, prevPos, nextPos, stx := cmd }
+  let k := cmd.getKind
+  if Lean.Parser.isTerminalCommand cmd then
+    if k == ``Lean.Parser.Command.«import» then
+      return .fallbackFull
+    return .ok acc
+  let scope := stBefore.commandState.scopes.head!
+  let incompleteEnv := usedReducedEnv || localSt.skippedAnyDecl
+  let canSkip :=
+    isClosedSyntaxInertDecl cmd stBefore.commandState.env scope.opts scope.currNamespace
+      scope.openDecls scope.openDecls dropped localSt localSt.droppedOpenedIdents
+      hooks handlers incompleteEnv ||
+    isPlainMarkdownModuleDoc cmd ||
+    ((k == ``Lean.Parser.Command.«variable» || k == ``Lean.Parser.Command.omit) &&
+      checkSkippedSyntaxSafe cmd false stBefore.commandState.env scope.opts scope.currNamespace
+        scope.openDecls scope.openDecls dropped localSt localSt.droppedOpenedIdents
+        hooks handlers incompleteEnv maxFastMacroExpandDepth) ||
+    k == ``Lean.Parser.Command.include ||
+    (k == ``Lean.Parser.Command.«in» &&
+      isClosedSyntaxInertInCmd cmd stBefore.commandState.env scope.opts scope.currNamespace
+        scope.openDecls scope.openDecls dropped localSt localSt.droppedOpenedIdents
+        hooks handlers optionDecls incompleteEnv)
+  if canSkip then
+    let nextLocalSt := recordSkippedCmdNamespaces cmd scope.currNamespace localSt
+    collectFrontendCommandsFast inputCtx usedReducedEnv dropped hooks handlers optionDecls
+      nextLocalSt acc
+  else if k == ``Lean.Parser.Command.«namespace» ||
+      k == ``Lean.Parser.Command.«section» ||
+      k == ``Lean.Parser.Command.«end» ||
+      k == ``Lean.Parser.Command.«set_option» ||
+      k == ``Lean.Parser.Command.«universe» then
+    Lean.Elab.Frontend.elabCommandAtFrontend cmd
+    let stAfter ← get
+    let hasErr := stAfter.commandState.messages.hasErrors ||
+      (collectSnapshotErrors stAfter.commandState.snapshotTasks {}).hasErrors
+    unless stAfter.commandState.snapshotTasks.isEmpty do
+      modify fun s => { s with commandState := { s.commandState with snapshotTasks := #[] } }
+    if hasErr then
+      return .fallbackFull
+    collectFrontendCommandsFast inputCtx usedReducedEnv dropped hooks handlers optionDecls
+      localSt acc
+  else if k == ``Lean.Parser.Command.«open» then
+    match classifyStandaloneOpen stBefore.commandState.env scope.currNamespace scope.openDecls
+        usedReducedEnv dropped localSt hooks.scopedPrefixes cmd with
+    | .needFallback =>
+      return .fallbackFull
+    | .elabDirectly =>
+      Lean.Elab.Frontend.elabCommandAtFrontend cmd
+      let stAfter ← get
+      let hasErr := stAfter.commandState.messages.hasErrors ||
+        (collectSnapshotErrors stAfter.commandState.snapshotTasks {}).hasErrors
+      unless stAfter.commandState.snapshotTasks.isEmpty do
+        modify fun s => { s with commandState := { s.commandState with snapshotTasks := #[] } }
+      if hasErr then
+        return .fallbackFull
+      collectFrontendCommandsFast inputCtx usedReducedEnv dropped hooks handlers optionDecls
+        localSt acc
+    | .applyReduced newOpenDecls toActivate extraDroppedOpened =>
+      Lean.Elab.Frontend.runCommandElabM do
+        Lean.Elab.Command.modifyScope fun sc => { sc with openDecls := newOpenDecls }
+        for ns in toActivate do
+          Lean.activateScoped ns
+      let mergedDroppedOpened := extraDroppedOpened.fold (init := localSt.droppedOpenedIdents) (·.insert ·)
+      let nextLocalSt := {
+        localSt with
+        skippedAnyDecl := true
+        droppedOpenedIdents := mergedDroppedOpened
+      }
+      collectFrontendCommandsFast inputCtx usedReducedEnv dropped hooks handlers optionDecls
+        nextLocalSt acc
+  else
+    return .fallbackFull
+
 private def applyWorkerOptionOverrides (base : Lean.Options) : Lean.Options :=
   let o1 := base.setBool `Elab.async false
   let o2 := o1.setBool `debug.byAsSorry true
@@ -375,7 +1898,6 @@ private structure HeaderCacheKey where
   inServer : Bool
   imports : Array Lean.Import
   optionsJson : String
-  importArtsJson : String
   deriving BEq
 
 private structure PrefixCacheEntry where
@@ -386,12 +1908,28 @@ private structure PrefixCacheEntry where
   privateBytes : Nat
   totalBytes : Nat
 
+private structure LastEnvCache where
+  key : HeaderCacheKey
+  env : Lean.Environment
+  artChecks : Array (Lean.Name × Option (Array (Array System.FilePath)))
+  hooks : FastPathEnvHooks
+
 private structure BoundWorkerState where
   procKey : ProcessRuntimeKey
-  lastKey : HeaderCacheKey
-  lastEnv : Lean.Environment
+  lastEnv? : Option LastEnvCache
   prefixes : Array PrefixCacheEntry
   runtimeOnlyMods : Std.HashSet Lean.Name
+
+private def mkEnvArtChecks (env : Lean.Environment)
+    (arts : Lean.NameMap Lean.ImportArtifacts) :
+    Array (Lean.Name × Option (Array (Array System.FilePath))) :=
+  env.header.modules.map fun m =>
+    (m.module, arts.find? m.module |>.map (·.toArrays))
+
+private def matchesArtChecks (arts : Lean.NameMap Lean.ImportArtifacts)
+    (artChecks : Array (Lean.Name × Option (Array (Array System.FilePath)))) : Bool :=
+  artChecks.all fun (modName, expected?) =>
+    (arts.find? modName |>.map (·.toArrays)) == expected?
 
 private inductive WorkerBinding where
   | oneShot
@@ -506,10 +2044,10 @@ private inductive ImportCacheResult where
   | retryFresh
 
 private def importWithPrefixCache (imports : Array Lean.Import) (isModule : Bool)
-    (opts : Lean.Options) (plugins : Array Lean.Plugin)
+    (opts : Lean.Options)
     (arts : Lean.NameMap Lean.ImportArtifacts) (prefixes : Array PrefixCacheEntry)
     (cachePrefixLens : Array Nat) (allowCaching : Bool)
-    (runtimeOnlyMods : Std.HashSet Lean.Name) :
+    (runtimeOnlyRef : IO.Ref (Std.HashSet Lean.Name)) :
     IO ImportCacheResult := do
   for imp in imports do
     if imp.module matches .anonymous then
@@ -528,9 +2066,9 @@ private def importWithPrefixCache (imports : Array Lean.Import) (isModule : Bool
   let stepLens :=
     if allowCaching then normalizePrefixLens cachePrefixLens initIdx imports.size
     else #[]
+  let runtimeOnlyMods ← runtimeOnlyRef.get
   enableInitializers
   Lean.withImporting do
-    plugins.forM fun { path, initFn? } => Lean.loadPlugin path initFn?
     let mut curIdx := initIdx
     let mut curState := initState
     let mut newEntries : Array PrefixCacheEntry := #[]
@@ -555,8 +2093,18 @@ private def importWithPrefixCache (imports : Array Lean.Import) (isModule : Bool
         sFinal imports opts 0
       if hasRuntimeToComptimeUpgrade isModule inServer preEnv runtimeOnlyMods then
         return .retryFresh
-    let env ← Lean.finalizeImport (leakEnv := false) (loadExts := true) (level := level)
-      sFinal imports opts 0
+    let env ← try
+      Lean.finalizeImport (leakEnv := false) (loadExts := true) (level := level)
+        sFinal imports opts 0
+    catch err =>
+      if isModule && !inServer then
+        match ← (Lean.finalizeImport (leakEnv := false) (loadExts := false) (level := level)
+            sFinal imports opts 0).toBaseIO with
+        | .ok preEnv =>
+          runtimeOnlyRef.modify (recordRuntimeOnlyMods isModule inServer preEnv)
+        | .error _ => pure ()
+      throw err
+    runtimeOnlyRef.modify (recordRuntimeOnlyMods isModule inServer env)
     if allowCaching && cachePrefixLens.contains imports.size && curIdx < imports.size then
       newEntries := newEntries.push (mkPrefixEntry level imports sFinal env arts)
     let totalPrivBytes := envPrivateBytes env
@@ -566,6 +2114,7 @@ private def importWithPrefixCache (imports : Array Lean.Import) (isModule : Bool
 
 private structure LoadBaseResult where
   env : Lean.Environment
+  hooks : FastPathEnvHooks
   headerMsgs : Lean.MessageLog
   nextBinding : WorkerBinding
   deltaPrivateBytes : Nat
@@ -579,49 +2128,67 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
     (filteredPlugins : Array Lean.Plugin) (cacheKey : HeaderCacheKey)
     (cachePrefixLens : Array Nat) (binding : WorkerBinding) :
     IO LoadBaseResult := do
-  let inServer := Lean.Elab.inServer.get opts
+  let hasCustomPlugins := !filteredPlugins.isEmpty
   match binding with
   | .bound st =>
     if st.procKey != cacheKey.procKey then
       throw <| IO.userError s!"worker process is bound to a different runtime environment; refusing to reuse worker for {req.relPath}"
-    if st.lastKey == cacheKey then
-      return {
-        env := st.lastEnv
-        headerMsgs
-        nextBinding := .bound st
-        deltaPrivateBytes := 0
-        deltaTotalBytes := 0
-        reusedEnv := true
-        retryFresh := false
-      }
+    if let some last := st.lastEnv? then
+      if last.key == cacheKey && matchesArtChecks req.setup.importArts last.artChecks then
+        return {
+          env := last.env
+          hooks := last.hooks
+          headerMsgs
+          nextBinding := .bound st
+          deltaPrivateBytes := 0
+          deltaTotalBytes := 0
+          reusedEnv := true
+          retryFresh := false
+        }
     let boundProcKey := st.procKey
     let prefixes := st.prefixes
-    let runtimeOnlyMods := st.runtimeOnlyMods
+    let runtimeOnlyRef ← IO.mkRef st.runtimeOnlyMods
     try
-      match ← importWithPrefixCache imports isModule opts #[] req.setup.importArts prefixes
-          cachePrefixLens true runtimeOnlyMods with
+      match ← importWithPrefixCache imports isModule opts req.setup.importArts prefixes
+          cachePrefixLens true runtimeOnlyRef with
       | .retryFresh =>
         let emptyEnv ← Lean.mkEmptyEnvironment
+        let curRuntimeOnly ← runtimeOnlyRef.get
         return {
           env := emptyEnv
+          hooks := {}
           headerMsgs
-          nextBinding := .unbound
+          nextBinding := .bound {
+            procKey := boundProcKey
+            lastEnv? := none
+            prefixes
+            runtimeOnlyMods := curRuntimeOnly
+          }
           deltaPrivateBytes := 0
           deltaTotalBytes := 0
           reusedEnv := false
           retryFresh := true
         }
       | .loaded nextEnv nextPrefixes deltaPrivBytes deltaTotalBytes =>
-        let nextRuntimeOnly := recordRuntimeOnlyMods isModule inServer nextEnv runtimeOnlyMods
+        let nextRuntimeOnly ← runtimeOnlyRef.get
+        let sysroot ←
+          if req.leanSysroot != "" then pure (System.FilePath.mk req.leanSysroot)
+          else Lean.findSysroot
+        let hooks ← buildFastPathEnvHooks nextEnv hasCustomPlugins sysroot req.setup.importArts
         let nextState : BoundWorkerState := {
           procKey := boundProcKey
-          lastKey := cacheKey
-          lastEnv := nextEnv
+          lastEnv? := some {
+            key := cacheKey
+            env := nextEnv
+            artChecks := mkEnvArtChecks nextEnv req.setup.importArts
+            hooks
+          }
           prefixes := nextPrefixes
           runtimeOnlyMods := nextRuntimeOnly
         }
         return {
           env := nextEnv
+          hooks
           headerMsgs
           nextBinding := .bound nextState
           deltaPrivateBytes := deltaPrivBytes
@@ -633,10 +2200,17 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
       let emptyEnv ← Lean.mkEmptyEnvironment
       let pos := inputCtx.fileMap.toPosition headerPos
       let msgs := headerMsgs.add { fileName := inputCtx.fileName, data := toString e, pos }
+      let curRuntimeOnly ← runtimeOnlyRef.get
       return {
         env := emptyEnv
+        hooks := {}
         headerMsgs := msgs
-        nextBinding := .unbound
+        nextBinding := .bound {
+          procKey := boundProcKey
+          lastEnv? := none
+          prefixes
+          runtimeOnlyMods := curRuntimeOnly
+        }
         deltaPrivateBytes := 0
         deltaTotalBytes := 0
         reusedEnv := false
@@ -656,25 +2230,37 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
       unless loadedDynlibs.contains key do
         Lean.loadDynlib dynlib
         loadedDynlibs := loadedDynlibs.insert key
+    enableInitializers
+    unless filteredPlugins.isEmpty do
+      Lean.withImporting do
+        filteredPlugins.forM fun { path, initFn? } => Lean.loadPlugin path initFn?
+    let runtimeOnlyRef ← IO.mkRef ({} : Std.HashSet Lean.Name)
     try
-      match ← importWithPrefixCache imports isModule opts filteredPlugins req.setup.importArts #[]
-          cachePrefixLens isLoop {} with
+      match ← importWithPrefixCache imports isModule opts req.setup.importArts #[]
+          cachePrefixLens isLoop runtimeOnlyRef with
       | .retryFresh =>
         throw <| IO.userError "internal error: unexpected fresh retry on unbound worker"
       | .loaded env nextPrefixes deltaPrivBytes deltaTotalBytes =>
+        let curRuntimeOnly ← runtimeOnlyRef.get
+        let hooks ← buildFastPathEnvHooks env hasCustomPlugins sysroot req.setup.importArts
         let nextBinding :=
           if isLoop then
             .bound {
               procKey := cacheKey.procKey
-              lastKey := cacheKey
-              lastEnv := env
+              lastEnv? := some {
+                key := cacheKey
+                env
+                artChecks := mkEnvArtChecks env req.setup.importArts
+                hooks
+              }
               prefixes := nextPrefixes
-              runtimeOnlyMods := recordRuntimeOnlyMods isModule inServer env {}
+              runtimeOnlyMods := curRuntimeOnly
             }
           else
             .oneShot
         return {
           env
+          hooks
           headerMsgs
           nextBinding
           deltaPrivateBytes := deltaPrivBytes
@@ -686,10 +2272,22 @@ private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputConte
       let env ← Lean.mkEmptyEnvironment
       let pos := inputCtx.fileMap.toPosition headerPos
       let msgs := headerMsgs.add { fileName := inputCtx.fileName, data := toString e, pos }
+      let curRuntimeOnly ← runtimeOnlyRef.get
+      let nextBinding :=
+        if isLoop then
+          .bound {
+            procKey := cacheKey.procKey
+            lastEnv? := none
+            prefixes := #[]
+            runtimeOnlyMods := curRuntimeOnly
+          }
+        else
+          .oneShot
       return {
         env
+        hooks := {}
         headerMsgs := msgs
-        nextBinding := .unbound
+        nextBinding
         deltaPrivateBytes := 0
         deltaTotalBytes := 0
         reusedEnv := false
@@ -714,10 +2312,13 @@ private structure AnalyzeOutcome where
   deltaTotalBytes : Nat
   reusedEnv : Bool
   retryFresh : Bool
+  fallbackFull : Bool
 
 private def analyzeTargetWithState
     (prepareEnv : WorkerRequest → System.FilePath → Lean.Name → Lean.Environment → Lean.Environment)
-    (req : WorkerRequest) (cachePrefixLens : Array Nat) (binding : WorkerBinding) :
+    (req : WorkerRequest) (cachePrefixLens : Array Nat) (fastPath : Bool)
+    (reducedImports? : Option (Array Lean.Import)) (droppedNamespaces : Array Lean.Name)
+    (binding : WorkerBinding) :
     IO AnalyzeOutcome := do
   let resolvedFile ← resolveWorkerFile req.absFile
   let content ← IO.FS.readFile resolvedFile
@@ -728,7 +2329,14 @@ private def analyzeTargetWithState
     throw <| IO.userError s!"parse error in header of {req.relPath}:\n{errText}"
   let opts := applyWorkerOptionOverrides req.setup.options.toOptions
   let headerSyntax : Lean.Elab.HeaderSyntax := ⟨headerStx⟩
-  let imports := req.setup.imports?.getD (headerSyntax.imports (includeInit := true))
+  let fullImports := req.setup.imports?.getD (headerSyntax.imports (includeInit := true))
+  let (imports, usedReducedEnv) :=
+    if fastPath then
+      match reducedImports? with
+      | some red => (red, true)
+      | none => (fullImports, false)
+    else
+      (fullImports, false)
   let isModule := headerSyntax.isModule || req.setup.isModule
   let mainModule :=
     if req.setup.name == .anonymous then Lean.Name.mkSimple req.relPath
@@ -748,7 +2356,6 @@ private def analyzeTargetWithState
     inServer := Lean.Elab.inServer.get opts
     imports
     optionsJson := (leanOptionsToJson req.setup.options).compress
-    importArtsJson := (nameMapToJson req.setup.importArts).compress
   }
   let loaded ←
     loadBaseEnv req inputCtx headerParserState.pos headerMsgs imports isModule opts
@@ -756,11 +2363,22 @@ private def analyzeTargetWithState
   if loaded.retryFresh then
     return {
       comments := #[]
-      nextBinding := .unbound
+      nextBinding := loaded.nextBinding
       deltaPrivateBytes := 0
       deltaTotalBytes := 0
       reusedEnv := false
       retryFresh := true
+      fallbackFull := false
+    }
+  if fastPath && (loaded.headerMsgs.hasErrors || !loaded.hooks.fastPathSafe) then
+    return {
+      comments := #[]
+      nextBinding := loaded.nextBinding
+      deltaPrivateBytes := loaded.deltaPrivateBytes
+      deltaTotalBytes := loaded.deltaTotalBytes
+      reusedEnv := loaded.reusedEnv
+      retryFresh := false
+      fallbackFull := true
     }
   let baseEnv := loaded.env
   let env := baseEnv.setMainModule mainModule |>.setModulePackage req.setup.package?
@@ -768,6 +2386,16 @@ private def analyzeTargetWithState
     loaded.headerMsgs (some headerSyntax) (some headerSyntax)
   let hdrMsgs := Lean.Elab.checkModuleNamePortability mainModule inputCtx headerParserState.pos hdrMsgs
   if hdrMsgs.hasErrors then
+    if fastPath then
+      return {
+        comments := #[]
+        nextBinding := loaded.nextBinding
+        deltaPrivateBytes := loaded.deltaPrivateBytes
+        deltaTotalBytes := loaded.deltaTotalBytes
+        reusedEnv := loaded.reusedEnv
+        retryFresh := false
+        fallbackFull := true
+      }
     let errText ← formatErrors inputCtx.fileName req.absFile req.relPath hdrMsgs
     throw <| IO.userError s!"import/header elaboration error in {req.relPath}:\n{errText}"
   let env := prepareEnv req resolvedFile mainModule env
@@ -785,11 +2413,35 @@ private def analyzeTargetWithState
     parserState := headerParserState
     cmdPos := headerParserState.pos
   }
-  let ((cmdRanges, cmdErrMsgs), finalState) ←
-    ((collectFrontendCommands inputCtx #[initialRange] {}).run { inputCtx }).run initFrontendState
-  if cmdErrMsgs.hasErrors then
-    let errText ← formatErrors inputCtx.fileName req.absFile req.relPath cmdErrMsgs
-    throw <| IO.userError s!"elaboration error in {req.relPath}:\n{errText}"
+  let (cmdRanges, finalState) ←
+    if fastPath then
+      let droppedSet := droppedNamespaces.foldl (init := ({} : Std.HashSet Lean.Name)) fun acc ns =>
+        if env.isNamespace ns then acc else acc.insert ns
+      let handlers ← Lean.Elab.derivingHandlersRef.get
+      let optionDecls ← Lean.getOptionDecls
+      let (fastRes, st) ←
+        ((collectFrontendCommandsFast inputCtx usedReducedEnv droppedSet loaded.hooks
+          handlers optionDecls {} #[initialRange]).run { inputCtx }).run initFrontendState
+      match fastRes with
+      | .fallbackFull =>
+        return {
+          comments := #[]
+          nextBinding := loaded.nextBinding
+          deltaPrivateBytes := loaded.deltaPrivateBytes
+          deltaTotalBytes := loaded.deltaTotalBytes
+          reusedEnv := loaded.reusedEnv
+          retryFresh := false
+          fallbackFull := true
+        }
+      | .ok ranges =>
+        pure (ranges, st)
+    else
+      let ((ranges, cmdErrMsgs), st) ←
+        ((collectFrontendCommands inputCtx #[initialRange] {}).run { inputCtx }).run initFrontendState
+      if cmdErrMsgs.hasErrors then
+        let errText ← formatErrors inputCtx.fileName req.absFile req.relPath cmdErrMsgs
+        throw <| IO.userError s!"elaboration error in {req.relPath}:\n{errText}"
+      pure (ranges, st)
   let finalPos := finalState.parserState.pos
   let allRanges :=
     if finalPos < inputCtx.endPos then
@@ -802,7 +2454,18 @@ private def analyzeTargetWithState
     else
       cmdRanges
   match Core.collectRanges allRanges.toList {} with
-  | .error e => throw <| IO.userError s!"comment audit error in {req.relPath}: {e}"
+  | .error e =>
+    if fastPath then
+      return {
+        comments := #[]
+        nextBinding := loaded.nextBinding
+        deltaPrivateBytes := loaded.deltaPrivateBytes
+        deltaTotalBytes := loaded.deltaTotalBytes
+        reusedEnv := loaded.reusedEnv
+        retryFresh := false
+        fallbackFull := true
+      }
+    throw <| IO.userError s!"comment audit error in {req.relPath}: {e}"
   | .ok acc =>
     return {
       comments := Core.sourceOrder acc
@@ -811,13 +2474,14 @@ private def analyzeTargetWithState
       deltaTotalBytes := loaded.deltaTotalBytes
       reusedEnv := loaded.reusedEnv
       retryFresh := false
+      fallbackFull := false
     }
 
 def analyzeTarget (req : WorkerRequest)
     (prepareEnv : WorkerRequest → System.FilePath → Lean.Name → Lean.Environment → Lean.Environment :=
       fun _ _ _ env => env) :
     IO (Array Core.Comment) := do
-  let outcome ← analyzeTargetWithState prepareEnv req #[] .oneShot
+  let outcome ← analyzeTargetWithState prepareEnv req #[] false none #[] .oneShot
   return outcome.comments
 
 def runWorkerMode
@@ -893,7 +2557,8 @@ def runWorkerLoopMode
         binding := .unbound
         let runRes ← (try
           IO.withStdin nullStream <| IO.withStdout captureOut <|
-            analyzeTargetWithState prepareEnv lreq.request lreq.cachePrefixLens prevBinding
+            analyzeTargetWithState prepareEnv lreq.request lreq.cachePrefixLens
+              lreq.fastPath lreq.reducedImports? lreq.droppedNamespaces prevBinding
         finally
           IO.Process.setCurrentDir initCwd).toBaseIO
         match runRes with
@@ -908,6 +2573,20 @@ def runWorkerLoopMode
             stdout.putStrLn (Lean.toJson resp).compress
             stdout.flush
             keepGoing := false
+          else if outcome.fallbackFull then
+            binding := outcome.nextBinding
+            let resp : LoopResponse := {
+              reqId := lreq.reqId
+              relPath := lreq.request.relPath
+              ok := true
+              envPrivateBytes := outcome.deltaPrivateBytes
+              envDeltaTotalBytes := outcome.deltaTotalBytes
+              reusedEnv := outcome.reusedEnv
+              retryFresh := false
+              fallbackFull := true
+            }
+            stdout.putStrLn (Lean.toJson resp).compress
+            stdout.flush
           else
             let capturedOut ← capturedOutRef.get
             if !capturedOut.isEmpty then
@@ -936,6 +2615,7 @@ def runWorkerLoopMode
                 envDeltaTotalBytes := outcome.deltaTotalBytes
                 reusedEnv := outcome.reusedEnv
                 retryFresh := false
+                fallbackFull := false
               }
               stdout.putStrLn (Lean.toJson resp).compress
               stdout.flush
@@ -949,5 +2629,498 @@ def runWorkerLoopMode
           stdout.putStrLn (Lean.toJson resp).compress
           stdout.flush
           keepGoing := false
+
+private structure ScannedModMeta where
+  loadedOk : Bool
+  isTransparent : Bool
+  isModule : Bool
+  imports : Array Lean.Import
+  namespaces : Array Lean.Name
+  deriving Inhabited
+
+private def opaqueExtNameSet : Std.HashSet Lean.Name :=
+  [
+    Lean.Parser.parserExtension.ext.name,
+    Lean.aliasExtension.name,
+    Lean.regularInitAttr.ext.name,
+    Lean.builtinInitAttr.ext.name,
+    Lean.Elab.macroAttribute.ext.ext.name,
+    Lean.Elab.Command.commandElabAttribute.ext.ext.name,
+    Lean.Elab.Command.inductiveElabAttr.ext.ext.name,
+    Lean.Elab.Term.termElabAttribute.ext.ext.name,
+    Lean.Elab.Do.doElemElabAttribute.ext.ext.name,
+    Lean.Elab.Do.controlInfoElemAttribute.ext.ext.name,
+    Lean.Elab.Term.Quotation.precheckAttribute.ext.ext.name,
+    Lean.Elab.Tactic.tacticElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Grind.grindTacElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Try.tryTacticElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Grind.symSimprocElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Grind.symDischargerElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Grind.symDSimprocElabAttribute.ext.ext.name,
+    Lean.Elab.Tactic.Try.trySuggestionExtension.ext.name,
+    Lean.Meta.Simp.simprocExtension.ext.name,
+    Lean.Meta.Simp.simprocSEvalExtension.ext.name,
+    Lean.Meta.Simp.simprocDeclExt.name,
+    Lean.Meta.Tactic.Cbv.cbvSimprocExtension.ext.name,
+    Lean.Meta.Tactic.Cbv.cbvSimprocDeclExt.name,
+    Lean.Elab.Tactic.VCGen.frameProcExt.ext.name,
+    Lean.LibrarySuggestions.librarySuggestionsExt.name,
+    Lean.Compiler.LCNF.passManagerExt.name,
+    Lean.Compiler.LCNF.Simp.ConstantFold.folderExt.name
+  ].foldl (init := {}) (·.insert ·)
+
+private def isParserTypedConst (ci : Lean.ConstantInfo) : Bool :=
+  match ci.type with
+  | .const `Lean.Parser.Parser _
+  | .const `Lean.Parser.TrailingParser _
+  | .const `Lean.ParserDescr _
+  | .const `Lean.TrailingParserDescr _ => true
+  | _ => false
+
+private unsafe def extractNamespaceEntriesImpl (arr : Array Lean.EnvExtensionEntry) :
+    Array Lean.Name :=
+  unsafeCast arr
+
+@[implemented_by extractNamespaceEntriesImpl]
+private def extractNamespaceEntries (_arr : Array Lean.EnvExtensionEntry) :
+    Array Lean.Name :=
+  #[]
+
+private def findNamespacesExtName : IO (Option Lean.Name) := do
+  let exts ← Lean.persistentEnvExtensionsRef.get
+  let matchesArr := exts.filter fun e => e.name.toString.endsWith ".Lean.namespacesExt"
+  if matchesArr.size == 1 then
+    return matchesArr[0]?.map (·.name)
+  else
+    return none
+
+private def readScannedModMeta (modName : Lean.Name) (inServer : Bool)
+    (importArts : Lean.NameMap Lean.ImportArtifacts) (opaqueMods : Std.HashSet Lean.Name)
+    (nsExtName? : Option Lean.Name) :
+    IO ScannedModMeta := do
+  let opaqueFallback : ScannedModMeta := {
+    loadedOk := false
+    isTransparent := false
+    isModule := false
+    imports := #[]
+    namespaces := #[]
+  }
+  if opaqueMods.contains modName then
+    return opaqueFallback
+  let loadRes : Except IO.Error ScannedModMeta ← (do
+    let oleanParts : Array (Lean.ModuleData × Lean.CompactedRegion) ← match importArts.find? modName with
+      | some arts =>
+        let files := arts.oleanParts (inServer := inServer)
+        if files.isEmpty then
+          throw <| IO.userError "missing olean"
+        Lean.readModuleDataParts files
+      | none =>
+        let mFile ← Lean.findOLean modName
+        unless ← mFile.pathExists do
+          throw <| IO.userError "missing olean"
+        let main ← Lean.readModuleData mFile
+        if !main.1.isModule then
+          pure #[main]
+        else
+          let sFile := Lean.OLeanLevel.server.adjustFileName mFile
+          let pFile := Lean.OLeanLevel.private.adjustFileName mFile
+          let mut files := #[mFile]
+          if ← sFile.pathExists then files := files.push sFile
+          if ← pFile.pathExists then files := files.push pFile
+          if files.size == 1 then pure #[main]
+          else Lean.readModuleDataParts files
+    let some firstPart := oleanParts[0]?
+      | return opaqueFallback
+    let main : Lean.ModuleData := firstPart.1
+    let mut transparent := nsExtName?.isSome
+    if transparent then
+      for (md, _) in oleanParts do
+        for (extName, arr) in md.entries do
+          if !arr.isEmpty && opaqueExtNameSet.contains extName then
+            transparent := false
+            break
+        if transparent then
+          for ci in md.constants do
+            if isParserTypedConst ci || isOpaqueAutoParamConst ci then
+              transparent := false
+              break
+        if !transparent then
+          break
+    if transparent then
+      let irFiles ← match importArts.find? modName with
+        | some arts => pure arts.irParts
+        | none =>
+          let mFile ← Lean.findOLean modName
+          let irSigFile := mFile.withExtension "ir.sig"
+          let irFile := mFile.withExtension "ir"
+          if (← irSigFile.pathExists) && (← irFile.pathExists) then
+            pure #[irSigFile, irFile]
+          else
+            pure #[]
+      if !irFiles.isEmpty then
+        let irParts ← Lean.readModuleDataParts irFiles
+        for (md, _) in irParts do
+          for (extName, arr) in md.entries do
+            if !arr.isEmpty && opaqueExtNameSet.contains extName then
+              transparent := false
+              break
+          if !transparent then
+            break
+    let mut nsSet : Std.HashSet Lean.Name := {}
+    if transparent then
+      if let some nsExtName := nsExtName? then
+        for (md, _) in oleanParts do
+          for (extName, arr) in md.entries do
+            if extName == nsExtName then
+              for ns in extractNamespaceEntries arr do
+                nsSet := nsSet.insert ns
+    let namespaces := nsSet.toArray
+    return {
+      loadedOk := true
+      isTransparent := transparent
+      isModule := main.isModule
+      imports := main.imports
+      namespaces
+      : ScannedModMeta
+    }).toBaseIO
+  match loadRes with
+  | .ok mMeta => return mMeta
+  | .error _ => return opaqueFallback
+
+private def computeLoadedByKept (kept : Array Lean.Import) (effInServer : Bool)
+    (getMeta : Lean.Name → Bool → IO ScannedModMeta) : IO (Std.HashSet Lean.Name) := do
+  let mut visited : Std.HashMap Lean.Name Bool := {}
+  let mut queue : Array Lean.Name := #[]
+  let mut qHead : Nat := 0
+  for imp in kept do
+    let impAll := imp.importAll
+    match visited[imp.module]? with
+    | some prevAll =>
+      let nextAll := prevAll || impAll
+      if nextAll != prevAll then
+        visited := visited.insert imp.module nextAll
+        queue := queue.push imp.module
+    | none =>
+      visited := visited.insert imp.module impAll
+      queue := queue.push imp.module
+  while hQ : qHead < queue.size do
+    let m := queue[qHead]
+    qHead := qHead + 1
+    let some impAll := visited[m]? | continue
+    let mMeta ← getMeta m effInServer
+    if !mMeta.loadedOk then continue
+    for sub in mMeta.imports do
+      let subNeedsData := sub.isExported || impAll
+      if subNeedsData then
+        let subImpAll := impAll && sub.importAll
+        match visited[sub.module]? with
+        | some prevAll =>
+          let nextAll := prevAll || subImpAll
+          if nextAll != prevAll then
+            visited := visited.insert sub.module nextAll
+            queue := queue.push sub.module
+        | none =>
+          visited := visited.insert sub.module subImpAll
+          queue := queue.push sub.module
+  return visited.fold (init := ({} : Std.HashSet Lean.Name)) fun acc m _ => acc.insert m
+
+private def maxTransparentExpansionFanout : Nat := 16
+
+private structure FrontierFlags where
+  importAll : Bool
+  isExported : Bool
+  isMeta : Bool
+  deriving BEq, Inhabited
+
+private def bitsetOr (dst src : Array UInt64) : Array UInt64 := Id.run do
+  let mut out := dst
+  for h : i in [:min dst.size src.size] do
+    let v := dst[i]'(Nat.lt_of_lt_of_le h.upper (Nat.min_le_left _ _)) |||
+      src[i]'(Nat.lt_of_lt_of_le h.upper (Nat.min_le_right _ _))
+    out := out.set! i v
+  return out
+
+private def bitsetSet (bs : Array UInt64) (bit : Nat) : Array UInt64 :=
+  let word := bit / 64
+  if word < bs.size then
+    let mask : UInt64 := (1 : UInt64) <<< (UInt64.ofNat (bit % 64))
+    bs.set! word (bs[word]! ||| mask)
+  else
+    bs
+
+private def bitsetTest (bs : Array UInt64) (bit : Nat) : Bool :=
+  let word := bit / 64
+  if h : word < bs.size then
+    let mask : UInt64 := (1 : UInt64) <<< (UInt64.ofNat (bit % 64))
+    (bs[word] &&& mask) != 0
+  else
+    false
+
+private def scanImportKey (imp : Lean.Import) : String :=
+  let flags :=
+    (if imp.isMeta then "0" else "1") ++
+    (if imp.isExported then "0" else "1") ++
+    (if imp.importAll then "0" else "1")
+  s!"{flags}:{imp.module}"
+
+private structure TargetExpanded where
+  target : OLeanScanTarget
+  frontier : Array (Lean.Name × FrontierFlags)
+  droppedMods : Array Lean.Name
+  hadReduction : Bool
+
+def runScanOLeansMode : IO Unit := do
+  let stdin ← IO.getStdin
+  let raw ← stdin.readToEnd
+  let req : OLeanScanRequest ← match Lean.Json.parse raw >>= Lean.fromJson? with
+    | .ok r => pure r
+    | .error e => throw <| IO.userError s!"invalid olean scan request JSON: {e}"
+  let sysroot ←
+    if req.leanSysroot != "" then pure (System.FilePath.mk req.leanSysroot)
+    else Lean.findSysroot
+  Lean.initSearchPath sysroot (System.SearchPath.parse req.leanPath)
+  let nsExtName? ← findNamespacesExtName
+  let opaqueMods := req.opaqueModules.foldl (init := ({} : Std.HashSet Lean.Name)) (·.insert ·)
+  let metaCacheRef ← IO.mkRef ({} : Std.HashMap (Lean.Name × Bool) ScannedModMeta)
+  let getMeta (modName : Lean.Name) (inServer : Bool) : IO ScannedModMeta := do
+    let key := (modName, inServer)
+    if let some m := (← metaCacheRef.get)[key]? then
+      return m
+    let m ← readScannedModMeta modName inServer req.importArts opaqueMods nsExtName?
+    metaCacheRef.modify (·.insert key m)
+    return m
+  let mut expandedTargets := Array.emptyWithCapacity req.targets.size
+  let mut bitUniverse : Std.HashMap Lean.Name Nat := {}
+  for t in req.targets do
+    let effInServer := !t.isModule || t.inServer
+    let mut reached : Std.HashMap Lean.Name (Bool × Bool × Bool × Bool) := {}
+    let mut queue : Array Lean.Name := #[]
+    let mut qHead : Nat := 0
+    for imp in t.imports do
+      let impAll := !t.isModule || imp.importAll
+      let isExp := if t.isModule then imp.isExported else true
+      let needsData := true
+      let needsIRTrans := imp.isMeta
+      match reached[imp.module]? with
+      | some (oAll, oExp, oData, oIR) =>
+        let nAll := oAll || impAll
+        let nExp := oExp || isExp
+        let nData := oData || needsData
+        let nIR := oIR || needsIRTrans
+        if nAll != oAll || nExp != oExp || nData != oData || nIR != oIR then
+          reached := reached.insert imp.module (nAll, nExp, nData, nIR)
+          queue := queue.push imp.module
+      | none =>
+        reached := reached.insert imp.module (impAll, isExp, needsData, needsIRTrans)
+        queue := queue.push imp.module
+    let mut frontierMap : Std.HashMap Lean.Name FrontierFlags := {}
+    let mut droppedMods : Std.HashSet Lean.Name := {}
+    while hQ : qHead < queue.size do
+      let m := queue[qHead]
+      qHead := qHead + 1
+      let some (impAll, isExp, needsData, needsIRTrans) := reached[m]? | continue
+      let mMeta ← getMeta m effInServer
+      let mut canExpand := mMeta.loadedOk && mMeta.isTransparent &&
+        mMeta.imports.size <= maxTransparentExpansionFanout &&
+        (!t.isModule || mMeta.isModule)
+      if canExpand then
+        for sub in mMeta.imports do
+          let subNeedsData := needsData && (sub.isExported || impAll)
+          let subImpAll := !t.isModule || (impAll && sub.importAll)
+          let subNeedsIRTrans := needsIRTrans || (subNeedsData && sub.isMeta)
+          let subNeedsIR := subNeedsIRTrans || subImpAll || effInServer
+          if !subNeedsData && subNeedsIR then
+            canExpand := false
+            break
+          if t.isModule && subNeedsData then
+            let subMeta ← getMeta sub.module effInServer
+            if !subMeta.loadedOk || !subMeta.isModule then
+              canExpand := false
+              break
+      if canExpand then
+        droppedMods := droppedMods.insert m
+        if !bitUniverse.contains m then
+          bitUniverse := bitUniverse.insert m bitUniverse.size
+        for sub in mMeta.imports do
+          let subNeedsData := needsData && (sub.isExported || impAll)
+          if subNeedsData then
+            let subImpAll := !t.isModule || (impAll && sub.importAll)
+            let subIsExp := if t.isModule then isExp && sub.isExported else true
+            let subNeedsIRTrans := needsIRTrans || sub.isMeta
+            match reached[sub.module]? with
+            | some (oAll, oExp, oData, oIR) =>
+              let nAll := oAll || subImpAll
+              let nExp := oExp || subIsExp
+              let nData := oData || subNeedsData
+              let nIR := oIR || subNeedsIRTrans
+              if nAll != oAll || nExp != oExp || nData != oData || nIR != oIR then
+                reached := reached.insert sub.module (nAll, nExp, nData, nIR)
+                queue := queue.push sub.module
+            | none =>
+              reached := reached.insert sub.module (subImpAll, subIsExp, subNeedsData, subNeedsIRTrans)
+              queue := queue.push sub.module
+      else
+        let flags : FrontierFlags := {
+          importAll := if t.isModule then impAll else false
+          isExported := if t.isModule then isExp else true
+          isMeta := needsIRTrans
+        }
+        frontierMap := match frontierMap[m]? with
+          | some prev =>
+            frontierMap.insert m {
+              importAll := prev.importAll || flags.importAll
+              isExported := prev.isExported || flags.isExported
+              isMeta := prev.isMeta || flags.isMeta
+            }
+          | none => frontierMap.insert m flags
+        if !bitUniverse.contains m then
+          bitUniverse := bitUniverse.insert m bitUniverse.size
+    let strictlyDropped := droppedMods.toArray.filter (!frontierMap.contains ·)
+    expandedTargets := expandedTargets.push {
+      target := t
+      frontier := frontierMap.toArray
+      droppedMods := strictlyDropped
+      hadReduction := !droppedMods.isEmpty
+    }
+  let numWords := (bitUniverse.size + 63) / 64
+  let emptyBits : Array UInt64 := Array.replicate numWords 0
+  let reachAllRef ← IO.mkRef ({} : Std.HashMap (Lean.Name × Bool) (Array UInt64))
+  let reachPubRef ← IO.mkRef ({} : Std.HashMap (Lean.Name × Bool) (Array UInt64))
+  let reachPubMetaRef ← IO.mkRef ({} : Std.HashMap (Lean.Name × Bool) (Array UInt64))
+  let visitingRef ← IO.mkRef ({} : Std.HashSet (Lean.Name × Bool))
+  let computeReach : (Lean.Name × Bool) → IO (Array UInt64 × Array UInt64 × Array UInt64) := fun rootKey => do
+    let mut stack : Array ((Lean.Name × Bool) × Bool) := #[(rootKey, false)]
+    while !stack.isEmpty do
+      let (curKey, expanded) := stack.back!
+      stack := stack.pop
+      if (← reachAllRef.get).contains curKey then
+        continue
+      let (m, inSrv) := curKey
+      if expanded then
+        let mMeta ← getMeta m inSrv
+        let mut rAll := emptyBits
+        let mut rPub := emptyBits
+        let mut rPubMeta := emptyBits
+        let allMap ← reachAllRef.get
+        let pubMap ← reachPubRef.get
+        let pubMetaMap ← reachPubMetaRef.get
+        for sub in mMeta.imports do
+          let subKey := (sub.module, inSrv)
+          if let some bit := bitUniverse[sub.module]? then
+            rAll := bitsetSet rAll bit
+            if sub.isExported then
+              rPub := bitsetSet rPub bit
+              if sub.isMeta then
+                rPubMeta := bitsetSet rPubMeta bit
+          if let some subAll := allMap[subKey]? then
+            rAll := bitsetOr rAll subAll
+          if sub.isExported then
+            if let some subPub := pubMap[subKey]? then
+              rPub := bitsetOr rPub subPub
+              if sub.isMeta then
+                rPubMeta := bitsetOr rPubMeta subPub
+            if let some subPubMeta := pubMetaMap[subKey]? then
+              rPubMeta := bitsetOr rPubMeta subPubMeta
+        reachAllRef.modify (·.insert curKey rAll)
+        reachPubRef.modify (·.insert curKey rPub)
+        reachPubMetaRef.modify (·.insert curKey rPubMeta)
+        visitingRef.modify (·.erase curKey)
+      else if !(← visitingRef.get).contains curKey then
+        visitingRef.modify (·.insert curKey)
+        stack := stack.push (curKey, true)
+        let mMeta ← getMeta m inSrv
+        for sub in mMeta.imports do
+          let subKey := (sub.module, inSrv)
+          if !(← reachAllRef.get).contains subKey && !(← visitingRef.get).contains subKey then
+            stack := stack.push (subKey, false)
+    let rAll := (← reachAllRef.get)[rootKey]?.getD emptyBits
+    let rPub := (← reachPubRef.get)[rootKey]?.getD emptyBits
+    let rPubMeta := (← reachPubMetaRef.get)[rootKey]?.getD emptyBits
+    return (rAll, rPub, rPubMeta)
+  let mut prunedPerTarget : Array (TargetExpanded × Array Lean.Import × Array Lean.Name) :=
+    Array.emptyWithCapacity expandedTargets.size
+  let mut freqMap : Std.HashMap String Nat := {}
+  for et in expandedTargets do
+    let isMod := et.target.isModule
+    let effInServer := !isMod || et.target.inServer
+    let mut reachTriples :
+        Array (Lean.Name × FrontierFlags × Array UInt64 × Array UInt64 × Array UInt64) :=
+      Array.emptyWithCapacity et.frontier.size
+    for (m, fl) in et.frontier do
+      let (rAll, rPub, rPubMeta) ← computeReach (m, effInServer)
+      reachTriples := reachTriples.push (m, fl, rAll, rPub, rPubMeta)
+    let mut kept : Array Lean.Import := #[]
+    let mut keptReach := emptyBits
+    for (m, fl, rAll, _, _) in reachTriples do
+      let dominated := match bitUniverse[m]? with
+        | none => false
+        | some bit =>
+          reachTriples.any fun (other, oFl, oAll, oPub, oPubMeta) =>
+            other != m &&
+              if !isMod then
+                bitsetTest oAll bit
+              else
+                !fl.importAll && (!fl.isExported || oFl.isExported) &&
+                  (((!fl.isMeta || oFl.isMeta) && bitsetTest oPub bit) ||
+                    bitsetTest oPubMeta bit)
+      unless dominated do
+        let imp : Lean.Import := {
+          module := m
+          isExported := fl.isExported
+          isMeta := fl.isMeta
+          importAll := fl.importAll
+        }
+        kept := kept.push imp
+        if !isMod then
+          keptReach := bitsetOr keptReach rAll
+        let k := scanImportKey imp
+        freqMap := freqMap.insert k ((freqMap[k]?.getD 0) + 1)
+    let loadedByKept? : Option (Std.HashSet Lean.Name) ←
+      if isMod && !et.droppedMods.isEmpty then
+        some <$> computeLoadedByKept kept effInServer getMeta
+      else
+        pure none
+    let mut trulyOmittedNs : Std.HashSet Lean.Name := {}
+    for dm in et.droppedMods do
+      let stillLoaded := match loadedByKept? with
+        | some loadedSet => loadedSet.contains dm
+        | none =>
+          match bitUniverse[dm]? with
+          | some bit => bitsetTest keptReach bit
+          | none => false
+      unless stillLoaded do
+        let mMeta ← getMeta dm effInServer
+        for ns in mMeta.namespaces do
+          trulyOmittedNs := trulyOmittedNs.insert ns
+    prunedPerTarget := prunedPerTarget.push (et, kept, trulyOmittedNs.toArray)
+  let mut nsTable : Array Lean.Name := #[]
+  let mut nsToId : Std.HashMap Lean.Name Nat := {}
+  let mut results : Array OLeanScanTargetResult := Array.emptyWithCapacity prunedPerTarget.size
+  for (et, kept, omittedNs) in prunedPerTarget do
+    let sortedKept := kept.qsort fun a b =>
+      let fa := freqMap[scanImportKey a]?.getD 0
+      let fb := freqMap[scanImportKey b]?.getD 0
+      if fa != fb then fa > fb
+      else if a.module != b.module then Lean.Name.lt a.module b.module
+      else scanImportKey a < scanImportKey b
+    let changed := et.hadReduction || sortedKept != et.target.imports
+    let reducedImports? := if changed then some sortedKept else none
+    let mut nsIds : Array Nat := Array.emptyWithCapacity omittedNs.size
+    if changed then
+      for ns in omittedNs do
+        match nsToId[ns]? with
+        | some id => nsIds := nsIds.push id
+        | none =>
+          let id := nsTable.size
+          nsTable := nsTable.push ns
+          nsToId := nsToId.insert ns id
+          nsIds := nsIds.push id
+    results := results.push {
+      idx := et.target.idx
+      reducedImports?
+      droppedNamespaceIds := nsIds
+    }
+  let resp : OLeanScanResponse := { namespaces := nsTable, results }
+  IO.println (Lean.toJson resp).compress
 
 end NoComments.Runner

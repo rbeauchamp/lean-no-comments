@@ -9,7 +9,7 @@ import NoComments.Worker
 
 open NoComments
 
-private def toolVersion : String := "0.3.1"
+private def toolVersion : String := "0.4.0"
 
 private inductive CommandMode where
   | inventory (file? : Option String) (asJson : Bool)
@@ -410,6 +410,8 @@ def main (args : List String) : IO UInt32 := do
       Worker.runWorkerMode
     | ["--worker-loop"] =>
       Worker.runWorkerLoopMode
+    | ["--scan-oleans"] =>
+      Runner.runScanOLeansMode
     | _ =>
       runUserCli args
     return 0
