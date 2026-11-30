@@ -168,6 +168,7 @@ instance : Lean.FromJson WorkerRequest where
 structure LoopRequest where
   reqId : Nat
   request : WorkerRequest
+  cachePrefixLens : Array Nat := #[]
   deriving Inhabited, Lean.ToJson, Lean.FromJson
 
 structure WireComment where
@@ -183,6 +184,10 @@ structure LoopResponse where
   ok : Bool
   comments : Array WireComment := #[]
   error? : Option String := none
+  envPrivateBytes : Nat := 0
+  envDeltaTotalBytes : Nat := 0
+  reusedEnv : Bool := false
+  retryFresh : Bool := false
   deriving Inhabited, Lean.ToJson, Lean.FromJson
 
 private def remapIOErrorFile (fromPath toPath : String) : IO.Error → IO.Error
@@ -316,12 +321,19 @@ private partial def collectFrontendCommands (inputCtx : Lean.Parser.InputContext
   let stBefore ← get
   let prevPos := stBefore.parserState.pos
   let pmCtx := mkParserCtx inputCtx stBefore.commandState
-  let (_, _, parseMsgs) :=
+  let (cmd, ps, parseMsgs) :=
     Lean.Parser.parseCommand inputCtx pmCtx.toParserModuleContext stBefore.parserState .empty
-  let done ← Lean.Elab.Frontend.processCommand
+  let messages := stBefore.commandState.messages ++ parseMsgs
+  modify fun s => {
+    s with
+    cmdPos := prevPos
+    parserState := ps
+    commandState := { s.commandState with messages }
+  }
+  Lean.Elab.Frontend.elabCommandAtFrontend cmd
+  let done := Lean.Parser.isTerminalCommand cmd
   let stAfter ← get
   let nextPos := stAfter.parserState.pos
-  let cmd := stAfter.commands.back?.getD .missing
   let acc := acc.push { ctx := pmCtx, prevPos, nextPos, stx := cmd }
   let errMsgs := appendErrorMessages errMsgs parseMsgs
   let errMsgs := appendErrorMessages errMsgs stAfter.commandState.messages
@@ -336,8 +348,10 @@ private partial def collectFrontendCommands (inputCtx : Lean.Parser.InputContext
 private def applyWorkerOptionOverrides (base : Lean.Options) : Lean.Options :=
   let o1 := base.setBool `Elab.async false
   let o2 := o1.setBool `debug.byAsSorry true
-  let o3 := o2.setBool `warningAsError false
-  o3.setBool `linter.all false
+  let o3 := o2.setBool `debug.skipKernelTC true
+  let o4 := o3.setBool `warn.sorry false
+  let o5 := o4.setBool `warningAsError false
+  o5.setBool `linter.all false
 
 def isLakeSharedPlugin (p : Lean.Plugin) : Bool :=
   (p.path.fileName.getD "").startsWith "libLake_shared"
@@ -348,11 +362,15 @@ private unsafe def enableInitializersImpl : IO Unit :=
 @[implemented_by enableInitializersImpl]
 private def enableInitializers : IO Unit := pure ()
 
-private structure HeaderCacheKey where
+private structure ProcessRuntimeKey where
   leanSysroot : String
   leanPath : String
   dynlibs : Array String
   plugins : Array (String × Option String)
+  deriving BEq
+
+private structure HeaderCacheKey where
+  procKey : ProcessRuntimeKey
   isModule : Bool
   inServer : Bool
   imports : Array Lean.Import
@@ -360,50 +378,308 @@ private structure HeaderCacheKey where
   importArtsJson : String
   deriving BEq
 
+private structure PrefixCacheEntry where
+  level : Lean.OLeanLevel
+  imports : Array Lean.Import
+  state : Lean.ImportState
+  artChecks : Array (Lean.Name × Option (Array (Array System.FilePath)))
+  privateBytes : Nat
+  totalBytes : Nat
+
+private structure BoundWorkerState where
+  procKey : ProcessRuntimeKey
+  lastKey : HeaderCacheKey
+  lastEnv : Lean.Environment
+  prefixes : Array PrefixCacheEntry
+  runtimeOnlyMods : Std.HashSet Lean.Name
+
 private inductive WorkerBinding where
   | oneShot
   | unbound
-  | bound (key : HeaderCacheKey) (env : Lean.Environment)
+  | bound (state : BoundWorkerState)
+
+private def envTotalBytes (env : Lean.Environment) : Nat :=
+  env.header.regions.foldl (init := 0) fun acc region => acc + region.size.toNat
+
+private def envPrivateBytes (env : Lean.Environment) : Nat :=
+  env.header.regions.foldl (init := 0) fun acc region =>
+    if region.isMemoryMapped then acc else acc + region.size.toNat
+
+private def matchesPrefix (level : Lean.OLeanLevel) (imports : Array Lean.Import)
+    (arts : Lean.NameMap Lean.ImportArtifacts) (entry : PrefixCacheEntry) : Bool :=
+  if entry.level != level then
+    false
+  else if hLe : entry.imports.size <= imports.size then
+    let importsOk := Id.run do
+      for h : i in [:entry.imports.size] do
+        if imports[i]'(Nat.lt_of_lt_of_le h.upper hLe) != entry.imports[i] then
+          return false
+      return true
+    importsOk &&
+      entry.artChecks.all fun (modName, expected?) =>
+        (arts.find? modName |>.map (·.toArrays)) == expected?
+  else
+    false
+
+private def findBestPrefix (prefixes : Array PrefixCacheEntry) (level : Lean.OLeanLevel)
+    (imports : Array Lean.Import) (arts : Lean.NameMap Lean.ImportArtifacts) :
+    Option PrefixCacheEntry := Id.run do
+  let mut best? : Option PrefixCacheEntry := none
+  for entry in prefixes do
+    let better := match best? with
+      | none => true
+      | some b => entry.imports.size > b.imports.size
+    if better && matchesPrefix level imports arts entry then
+      best? := some entry
+  return best?
+
+private def maxDeepCachedPrefixes : Nat := 6
+
+private def insertPrefixEntries (existing newEntries : Array PrefixCacheEntry) :
+    Array PrefixCacheEntry := Id.run do
+  if newEntries.isEmpty then
+    return existing
+  let mut roots : Array PrefixCacheEntry := #[]
+  let mut deeps : Array PrefixCacheEntry := #[]
+  for e in existing do
+    if e.imports.size <= 2 then
+      roots := roots.push e
+    else
+      deeps := deeps.push e
+  for ne in newEntries do
+    if ne.imports.size <= 2 then
+      let replaced := roots.any fun r => r.level == ne.level && r.imports == ne.imports
+      if !replaced then
+        roots := roots.push ne
+    else
+      deeps := deeps.filter fun d => !(d.level == ne.level && d.imports == ne.imports)
+      deeps := deeps.push ne
+      if deeps.size > maxDeepCachedPrefixes then
+        deeps := deeps.extract (deeps.size - maxDeepCachedPrefixes) deeps.size
+  return roots ++ deeps
+
+private def mkPrefixEntry (level : Lean.OLeanLevel) (prefixImports : Array Lean.Import)
+    (state : Lean.ImportState) (env : Lean.Environment)
+    (arts : Lean.NameMap Lean.ImportArtifacts) : PrefixCacheEntry := {
+  level
+  imports := prefixImports
+  state
+  artChecks := env.header.modules.map fun m =>
+    (m.module, arts.find? m.module |>.map (·.toArrays))
+  privateBytes := envPrivateBytes env
+  totalBytes := envTotalBytes env
+}
+
+private def hasRuntimeToComptimeUpgrade (isModule inServer : Bool) (env : Lean.Environment)
+    (runtimeOnlyMods : Std.HashSet Lean.Name) : Bool :=
+  if runtimeOnlyMods.isEmpty then
+    false
+  else
+    let initModIdxs := Lean.getRegularInitAttrModIdxs env
+    initModIdxs.any fun modIdx =>
+      if h : modIdx < env.header.modules.size then
+        let m := env.header.modules[modIdx]
+        let needsRuntimeInit := !isModule || inServer || m.irPhases != .runtime
+        needsRuntimeInit && runtimeOnlyMods.contains m.module
+      else
+        false
+
+private def recordRuntimeOnlyMods (isModule inServer : Bool) (env : Lean.Environment)
+    (runtimeOnlyMods : Std.HashSet Lean.Name) : Std.HashSet Lean.Name :=
+  if !isModule || inServer then
+    runtimeOnlyMods
+  else
+    env.header.modules.foldl (init := runtimeOnlyMods) fun acc m =>
+      if m.irPhases == .runtime then acc.insert m.module else acc
+
+private def normalizePrefixLens (lens : Array Nat) (minExclusive maxExclusive : Nat) : Array Nat := Id.run do
+  let sorted := (lens.filter fun k => minExclusive < k && k < maxExclusive).qsort (· < ·)
+  let mut out : Array Nat := #[]
+  for k in sorted do
+    if out.back? != some k then
+      out := out.push k
+  return out
+
+private def importWithPrefixCache (imports : Array Lean.Import) (opts : Lean.Options)
+    (level : Lean.OLeanLevel) (plugins : Array Lean.Plugin)
+    (arts : Lean.NameMap Lean.ImportArtifacts) (prefixes : Array PrefixCacheEntry)
+    (cachePrefixLens : Array Nat) (allowCaching : Bool) :
+    IO (Lean.Environment × Array PrefixCacheEntry × Nat × Nat) := do
+  for imp in imports do
+    if imp.module matches .anonymous then
+      throw <| IO.userError "import failed, trying to import module with anonymous name"
+  let best? := if allowCaching then findBestPrefix prefixes level imports arts else none
+  let initIdx := best?.map (·.imports.size) |>.getD 0
+  let initState : Lean.ImportState := best?.map (·.state) |>.getD default
+  let basePrivateBytes := best?.map (·.privateBytes) |>.getD 0
+  let baseTotalBytes := best?.map (·.totalBytes) |>.getD 0
+  let stepLens :=
+    if allowCaching then normalizePrefixLens cachePrefixLens initIdx imports.size
+    else #[]
+  enableInitializers
+  Lean.withImporting do
+    plugins.forM fun { path, initFn? } => Lean.loadPlugin path initFn?
+    let mut curIdx := initIdx
+    let mut curState := initState
+    let mut newEntries : Array PrefixCacheEntry := #[]
+    for k in stepLens do
+      let slice := imports.extract curIdx k
+      let (_, sNext) ← (Lean.importModulesCore (globalLevel := level) slice arts).run curState
+      let prefImports := imports.extract 0 k
+      let prefEnv ← Lean.finalizeImport (leakEnv := false) (loadExts := false) (level := level)
+        sNext prefImports opts 0
+      newEntries := newEntries.push (mkPrefixEntry level prefImports sNext prefEnv arts)
+      curState := sNext
+      curIdx := k
+    let sFinal ←
+      if curIdx < imports.size then
+        let (_, s) ←
+          (Lean.importModulesCore (globalLevel := level) (imports.extract curIdx imports.size) arts).run curState
+        pure s
+      else
+        pure curState
+    let env ← Lean.finalizeImport (leakEnv := false) (loadExts := true) (level := level)
+      sFinal imports opts 0
+    if allowCaching && cachePrefixLens.contains imports.size && curIdx < imports.size then
+      newEntries := newEntries.push (mkPrefixEntry level imports sFinal env arts)
+    let totalPrivBytes := envPrivateBytes env
+    let deltaPrivBytes := totalPrivBytes - basePrivateBytes
+    let deltaTotalBytes := envTotalBytes env - baseTotalBytes
+    return (env, insertPrefixEntries prefixes newEntries, deltaPrivBytes, deltaTotalBytes)
+
+private structure LoadBaseResult where
+  env : Lean.Environment
+  headerMsgs : Lean.MessageLog
+  nextBinding : WorkerBinding
+  deltaPrivateBytes : Nat
+  deltaTotalBytes : Nat
+  reusedEnv : Bool
+  retryFresh : Bool
 
 private def loadBaseEnv (req : WorkerRequest) (inputCtx : Lean.Parser.InputContext)
     (headerPos : String.Pos.Raw) (headerMsgs : Lean.MessageLog)
     (imports : Array Lean.Import) (isModule : Bool) (opts : Lean.Options)
     (filteredPlugins : Array Lean.Plugin) (cacheKey : HeaderCacheKey)
-    (binding : WorkerBinding) :
-    IO (Lean.Environment × Lean.MessageLog × WorkerBinding) := do
-  let persistEnv ← match binding with
-    | .bound boundKey env =>
-      if boundKey != cacheKey then
-        throw <| IO.userError s!"worker process is bound to a different import header/environment; refusing to reuse worker for {req.relPath}"
-      return (env, headerMsgs, binding)
-    | .unbound => pure true
-    | .oneShot => pure false
-  let sysroot ←
-    if req.leanSysroot != "" then pure (System.FilePath.mk req.leanSysroot)
-    else Lean.findSysroot
-  Lean.initSearchPath sysroot (System.SearchPath.parse req.leanPath)
-  let mut loadedDynlibs : Std.HashSet String := {}
-  for dynlib in req.setup.dynlibs do
-    let key := dynlib.toString
-    unless loadedDynlibs.contains key do
-      Lean.loadDynlib dynlib
-      loadedDynlibs := loadedDynlibs.insert key
+    (cachePrefixLens : Array Nat) (binding : WorkerBinding) :
+    IO LoadBaseResult := do
+  let inServer := Lean.Elab.inServer.get opts
   let level : Lean.OLeanLevel :=
     if isModule then
-      if Lean.Elab.inServer.get opts then .server else .exported
+      if inServer then .server else .exported
     else
       .private
-  enableInitializers
-  try
-    let env ← Lean.importModules (leakEnv := persistEnv) (loadExts := true) (level := level)
-      imports opts 0 filteredPlugins req.setup.importArts
-    let nextBinding := if persistEnv then .bound cacheKey env else .oneShot
-    return (env, headerMsgs, nextBinding)
-  catch e =>
-    let env ← Lean.mkEmptyEnvironment
-    let pos := inputCtx.fileMap.toPosition headerPos
-    let msgs := headerMsgs.add { fileName := inputCtx.fileName, data := toString e, pos }
-    return (env, msgs, binding)
+  match binding with
+  | .bound st =>
+    if st.procKey != cacheKey.procKey then
+      throw <| IO.userError s!"worker process is bound to a different runtime environment; refusing to reuse worker for {req.relPath}"
+    if st.lastKey == cacheKey then
+      return {
+        env := st.lastEnv
+        headerMsgs
+        nextBinding := .bound st
+        deltaPrivateBytes := 0
+        deltaTotalBytes := 0
+        reusedEnv := true
+        retryFresh := false
+      }
+    let boundProcKey := st.procKey
+    let prefixes := st.prefixes
+    let runtimeOnlyMods := st.runtimeOnlyMods
+    try
+      let (nextEnv, nextPrefixes, deltaPrivBytes, deltaTotalBytes) ←
+        importWithPrefixCache imports opts level #[] req.setup.importArts prefixes cachePrefixLens true
+      if hasRuntimeToComptimeUpgrade isModule inServer nextEnv runtimeOnlyMods then
+        let emptyEnv ← Lean.mkEmptyEnvironment
+        return {
+          env := emptyEnv
+          headerMsgs
+          nextBinding := .unbound
+          deltaPrivateBytes := 0
+          deltaTotalBytes := 0
+          reusedEnv := false
+          retryFresh := true
+        }
+      let nextRuntimeOnly := recordRuntimeOnlyMods isModule inServer nextEnv runtimeOnlyMods
+      let nextState : BoundWorkerState := {
+        procKey := boundProcKey
+        lastKey := cacheKey
+        lastEnv := nextEnv
+        prefixes := nextPrefixes
+        runtimeOnlyMods := nextRuntimeOnly
+      }
+      return {
+        env := nextEnv
+        headerMsgs
+        nextBinding := .bound nextState
+        deltaPrivateBytes := deltaPrivBytes
+        deltaTotalBytes
+        reusedEnv := false
+        retryFresh := false
+      }
+    catch e =>
+      let emptyEnv ← Lean.mkEmptyEnvironment
+      let pos := inputCtx.fileMap.toPosition headerPos
+      let msgs := headerMsgs.add { fileName := inputCtx.fileName, data := toString e, pos }
+      return {
+        env := emptyEnv
+        headerMsgs := msgs
+        nextBinding := .unbound
+        deltaPrivateBytes := 0
+        deltaTotalBytes := 0
+        reusedEnv := false
+        retryFresh := false
+      }
+  | .unbound | .oneShot =>
+    let isLoop := match binding with
+      | .unbound => true
+      | _ => false
+    let sysroot ←
+      if req.leanSysroot != "" then pure (System.FilePath.mk req.leanSysroot)
+      else Lean.findSysroot
+    Lean.initSearchPath sysroot (System.SearchPath.parse req.leanPath)
+    let mut loadedDynlibs : Std.HashSet String := {}
+    for dynlib in req.setup.dynlibs do
+      let key := dynlib.toString
+      unless loadedDynlibs.contains key do
+        Lean.loadDynlib dynlib
+        loadedDynlibs := loadedDynlibs.insert key
+    try
+      let (env, nextPrefixes, deltaPrivBytes, deltaTotalBytes) ←
+        importWithPrefixCache imports opts level filteredPlugins req.setup.importArts #[]
+          cachePrefixLens isLoop
+      let nextBinding :=
+        if isLoop then
+          .bound {
+            procKey := cacheKey.procKey
+            lastKey := cacheKey
+            lastEnv := env
+            prefixes := nextPrefixes
+            runtimeOnlyMods := recordRuntimeOnlyMods isModule inServer env {}
+          }
+        else
+          .oneShot
+      return {
+        env
+        headerMsgs
+        nextBinding
+        deltaPrivateBytes := deltaPrivBytes
+        deltaTotalBytes
+        reusedEnv := false
+        retryFresh := false
+      }
+    catch e =>
+      let env ← Lean.mkEmptyEnvironment
+      let pos := inputCtx.fileMap.toPosition headerPos
+      let msgs := headerMsgs.add { fileName := inputCtx.fileName, data := toString e, pos }
+      return {
+        env
+        headerMsgs := msgs
+        nextBinding := .unbound
+        deltaPrivateBytes := 0
+        deltaTotalBytes := 0
+        reusedEnv := false
+        retryFresh := false
+      }
 
 private def resolveWorkerFile (rawAbs : String) : IO System.FilePath := do
   let rawPath := System.FilePath.mk rawAbs
@@ -416,10 +692,18 @@ private def resolveWorkerFile (rawAbs : String) : IO System.FilePath := do
   | .error _ =>
     pure rawPath
 
+private structure AnalyzeOutcome where
+  comments : Array Core.Comment
+  nextBinding : WorkerBinding
+  deltaPrivateBytes : Nat
+  deltaTotalBytes : Nat
+  reusedEnv : Bool
+  retryFresh : Bool
+
 private def analyzeTargetWithState
     (prepareEnv : WorkerRequest → System.FilePath → Lean.Name → Lean.Environment → Lean.Environment)
-    (req : WorkerRequest) (binding : WorkerBinding) :
-    IO (Array Core.Comment × WorkerBinding) := do
+    (req : WorkerRequest) (cachePrefixLens : Array Nat) (binding : WorkerBinding) :
+    IO AnalyzeOutcome := do
   let resolvedFile ← resolveWorkerFile req.absFile
   let content ← IO.FS.readFile resolvedFile
   let inputCtx := Lean.Parser.mkInputContext content resolvedFile.toString
@@ -437,23 +721,36 @@ private def analyzeTargetWithState
   let filteredPlugins :=
     if req.stripLakePlugin then req.setup.plugins.filter (!isLakeSharedPlugin ·)
     else req.setup.plugins
-  let cacheKey : HeaderCacheKey := {
+  let procKey : ProcessRuntimeKey := {
     leanSysroot := req.leanSysroot
     leanPath := req.leanPath
     dynlibs := req.setup.dynlibs.map (·.toString)
     plugins := filteredPlugins.map fun p => (p.path.toString, p.initFn?)
+  }
+  let cacheKey : HeaderCacheKey := {
+    procKey
     isModule
     inServer := Lean.Elab.inServer.get opts
     imports
     optionsJson := (leanOptionsToJson req.setup.options).compress
     importArtsJson := (nameMapToJson req.setup.importArts).compress
   }
-  let (baseEnv, hdrMsgs0, nextBinding) ←
+  let loaded ←
     loadBaseEnv req inputCtx headerParserState.pos headerMsgs imports isModule opts
-      filteredPlugins cacheKey binding
+      filteredPlugins cacheKey cachePrefixLens binding
+  if loaded.retryFresh then
+    return {
+      comments := #[]
+      nextBinding := .unbound
+      deltaPrivateBytes := 0
+      deltaTotalBytes := 0
+      reusedEnv := false
+      retryFresh := true
+    }
+  let baseEnv := loaded.env
   let env := baseEnv.setMainModule mainModule |>.setModulePackage req.setup.package?
   let hdrMsgs := Lean.Elab.checkDeprecatedImports env imports opts inputCtx headerParserState.pos
-    hdrMsgs0 (some headerSyntax) (some headerSyntax)
+    loaded.headerMsgs (some headerSyntax) (some headerSyntax)
   let hdrMsgs := Lean.Elab.checkModuleNamePortability mainModule inputCtx headerParserState.pos hdrMsgs
   if hdrMsgs.hasErrors then
     let errText ← formatErrors inputCtx.fileName req.absFile req.relPath hdrMsgs
@@ -492,14 +789,21 @@ private def analyzeTargetWithState
   match Core.collectRanges allRanges.toList {} with
   | .error e => throw <| IO.userError s!"comment audit error in {req.relPath}: {e}"
   | .ok acc =>
-    return (Core.sourceOrder acc, nextBinding)
+    return {
+      comments := Core.sourceOrder acc
+      nextBinding := loaded.nextBinding
+      deltaPrivateBytes := loaded.deltaPrivateBytes
+      deltaTotalBytes := loaded.deltaTotalBytes
+      reusedEnv := loaded.reusedEnv
+      retryFresh := false
+    }
 
 def analyzeTarget (req : WorkerRequest)
     (prepareEnv : WorkerRequest → System.FilePath → Lean.Name → Lean.Environment → Lean.Environment :=
       fun _ _ _ env => env) :
     IO (Array Core.Comment) := do
-  let (comments, _) ← analyzeTargetWithState prepareEnv req .oneShot
-  return comments
+  let outcome ← analyzeTargetWithState prepareEnv req #[] .oneShot
+  return outcome.comments
 
 def runWorkerMode
     (prepareEnv : WorkerRequest → System.FilePath → Lean.Name → Lean.Environment → Lean.Environment :=
@@ -570,39 +874,56 @@ def runWorkerLoopMode
         IO.setNumHeartbeats 0
         let capturedOutRef ← IO.mkRef ByteArray.empty
         let captureOut := mkCaptureStream capturedOutRef
+        let prevBinding := binding
+        binding := .unbound
         let runRes ← (try
           IO.withStdin nullStream <| IO.withStdout captureOut <|
-            analyzeTargetWithState prepareEnv lreq.request binding
+            analyzeTargetWithState prepareEnv lreq.request lreq.cachePrefixLens prevBinding
         finally
           IO.Process.setCurrentDir initCwd).toBaseIO
         match runRes with
-        | .ok (comments, binding') =>
-          let capturedOut ← capturedOutRef.get
-          if !capturedOut.isEmpty then
-            let preview := match String.fromUTF8? capturedOut with
-              | some s =>
-                let trimmed := s.trimAscii.toString
-                if trimmed.isEmpty then s!"<{capturedOut.size} whitespace byte(s)>" else trimmed
-              | none => s!"<{capturedOut.size} non-UTF-8 byte(s)>"
+        | .ok outcome =>
+          if outcome.retryFresh then
             let resp : LoopResponse := {
               reqId := lreq.reqId
               relPath := lreq.request.relPath
-              ok := false
-              error? := some s!"unexpected stdout output while analyzing {lreq.request.relPath}: {preview}"
+              ok := true
+              retryFresh := true
             }
             stdout.putStrLn (Lean.toJson resp).compress
             stdout.flush
             keepGoing := false
           else
-            binding := binding'
-            let resp : LoopResponse := {
-              reqId := lreq.reqId
-              relPath := lreq.request.relPath
-              ok := true
-              comments := toWireComments comments
-            }
-            stdout.putStrLn (Lean.toJson resp).compress
-            stdout.flush
+            let capturedOut ← capturedOutRef.get
+            if !capturedOut.isEmpty then
+              let preview := match String.fromUTF8? capturedOut with
+                | some s =>
+                  let trimmed := s.trimAscii.toString
+                  if trimmed.isEmpty then s!"<{capturedOut.size} whitespace byte(s)>" else trimmed
+                | none => s!"<{capturedOut.size} non-UTF-8 byte(s)>"
+              let resp : LoopResponse := {
+                reqId := lreq.reqId
+                relPath := lreq.request.relPath
+                ok := false
+                error? := some s!"unexpected stdout output while analyzing {lreq.request.relPath}: {preview}"
+              }
+              stdout.putStrLn (Lean.toJson resp).compress
+              stdout.flush
+              keepGoing := false
+            else
+              binding := outcome.nextBinding
+              let resp : LoopResponse := {
+                reqId := lreq.reqId
+                relPath := lreq.request.relPath
+                ok := true
+                comments := toWireComments outcome.comments
+                envPrivateBytes := outcome.deltaPrivateBytes
+                envDeltaTotalBytes := outcome.deltaTotalBytes
+                reusedEnv := outcome.reusedEnv
+                retryFresh := false
+              }
+              stdout.putStrLn (Lean.toJson resp).compress
+              stdout.flush
         | .error err =>
           let resp : LoopResponse := {
             reqId := lreq.reqId

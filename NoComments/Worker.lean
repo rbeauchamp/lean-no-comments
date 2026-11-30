@@ -157,15 +157,52 @@ private def targetEnvKey (target : LakeEnv.WorkerTargetSetup) : WorkerEnvKey :=
 
 private structure TargetGroup where
   envKey : WorkerEnvKey
+  batchKey : String
+  importOrderKey : String
+  prefix3Key : String
   items : Array (Nat × LakeEnv.WorkerTargetSetup)
   hNonEmpty : 0 < items.size
 
 private structure TargetBatch where
   envKey : WorkerEnvKey
+  batchKey : String
+  importOrderKey : String
+  prefix3Key : String
+  cachePrefixLens : Array Nat
   items : Array (Nat × LakeEnv.WorkerTargetSetup)
   hNonEmpty : 0 < items.size
   weight : Nat
   sortRelPath : String
+
+private def targetEffectiveImports (target : LakeEnv.WorkerTargetSetup) : Array Lean.Import :=
+  (target.setup.imports? <|> target.header?.map (·.imports)).getD #[]
+
+private def importSig (imp : Lean.Import) : String :=
+  let flags :=
+    (if imp.isExported then "p" else "-") ++
+    (if imp.isMeta then "m" else "-") ++
+    (if imp.importAll then "a" else "-")
+  s!"{flags}:{imp.module}"
+
+private def targetLevelTag (target : LakeEnv.WorkerTargetSetup) : String :=
+  let isMod := target.setup.isModule || (target.header?.map (·.isModule) |>.getD false)
+  let inSrv := Lean.Elab.inServer.get target.setup.options.toOptions
+  if isMod then (if inSrv then "srv" else "exp") else "prv"
+
+private def targetImportOrderKey (target : LakeEnv.WorkerTargetSetup) : String :=
+  let imps := targetEffectiveImports target
+  if imps.isEmpty then
+    ""
+  else
+    targetLevelTag target ++ "\n" ++ String.intercalate "\n" (imps.map importSig).toList
+
+private def targetPrefixKey (target : LakeEnv.WorkerTargetSetup) (len : Nat) : Option String :=
+  let imps := targetEffectiveImports target
+  if imps.size >= len && len > 0 then
+    let slice := imps.extract 0 len
+    some (targetLevelTag target ++ "\n" ++ String.intercalate "\n" (slice.map importSig).toList)
+  else
+    none
 
 private def targetBatchKey (envKey : WorkerEnvKey) (target : LakeEnv.WorkerTargetSetup) : String :=
   let effectiveImports? := target.setup.imports? <|> target.header?.map (·.imports)
@@ -203,6 +240,11 @@ private def targetWeight (target : LakeEnv.WorkerTargetSetup) : Nat :=
     | none => 0
   artWeight * 10 + impWeight
 
+private def weightTier (weight : Nat) : Nat :=
+  if weight >= 5000 then 2
+  else if weight >= 1000 then 1
+  else 0
+
 private def buildBatches (targets : Array LakeEnv.WorkerTargetSetup) (jobs : Nat) :
     Array TargetBatch := Id.run do
   let mut keyToGroup : Std.HashMap String Nat := {}
@@ -223,9 +265,20 @@ private def buildBatches (targets : Array LakeEnv.WorkerTargetSetup) (jobs : Nat
       keyToGroup := keyToGroup.insert k groups.size
       groups := groups.push {
         envKey
+        batchKey := k
+        importOrderKey := targetImportOrderKey target
+        prefix3Key := (targetPrefixKey target 3).getD ""
         items := #[(idx, target)]
         hNonEmpty := by simp
       }
+  let mut prefixCounts : Std.HashMap (WorkerEnvKey × String) Nat := {}
+  let candidateLens : Array Nat := #[2, 3, 4, 5]
+  for grp in groups do
+    let rep := (grp.items[0]'grp.hNonEmpty).2
+    for len in candidateLens do
+      if let some pKey := targetPrefixKey rep len then
+        let mapKey := (grp.envKey, pKey)
+        prefixCounts := prefixCounts.insert mapKey ((prefixCounts[mapKey]?.getD 0) + 1)
   let workerCount := max 1 (min jobs targets.size)
   let maxBatchSize := max 4 ((targets.size + workerCount - 1) / workerCount)
   have hMaxPos : 0 < maxBatchSize := by
@@ -233,7 +286,13 @@ private def buildBatches (targets : Array LakeEnv.WorkerTargetSetup) (jobs : Nat
     omega
   let mut batches : Array TargetBatch := #[]
   for grp in groups do
-    let baseWeight := targetWeight (grp.items[0]'grp.hNonEmpty).2
+    let rep := (grp.items[0]'grp.hNonEmpty).2
+    let baseWeight := targetWeight rep
+    let mut cacheLens : Array Nat := #[]
+    for len in candidateLens do
+      if let some pKey := targetPrefixKey rep len then
+        if (prefixCounts[(grp.envKey, pKey)]?.getD 0) >= 2 then
+          cacheLens := cacheLens.push len
     let mut start := 0
     while hStart : start < grp.items.size do
       let stop := min (start + maxBatchSize) grp.items.size
@@ -243,6 +302,10 @@ private def buildBatches (targets : Array LakeEnv.WorkerTargetSetup) (jobs : Nat
         omega
       batches := batches.push {
         envKey := grp.envKey
+        batchKey := grp.batchKey
+        importOrderKey := grp.importOrderKey
+        prefix3Key := grp.prefix3Key
+        cachePrefixLens := cacheLens
         items := slice
         hNonEmpty := hSlice
         weight := baseWeight + slice.size
@@ -250,7 +313,15 @@ private def buildBatches (targets : Array LakeEnv.WorkerTargetSetup) (jobs : Nat
       }
       start := stop
   return batches.qsort fun a b =>
-    if a.weight != b.weight then
+    let tierA := weightTier a.weight
+    let tierB := weightTier b.weight
+    if tierA != tierB then
+      tierA > tierB
+    else if a.importOrderKey != b.importOrderKey then
+      a.importOrderKey < b.importOrderKey
+    else if a.batchKey != b.batchKey then
+      a.batchKey < b.batchKey
+    else if a.weight != b.weight then
       a.weight > b.weight
     else
       a.sortRelPath < b.sortRelPath
@@ -319,14 +390,17 @@ private def formatStderrSuffix (stderr : String) : String :=
 
 private inductive StepResult where
   | ok (analysis : RatchetCore.FileAnalysis) (worker : PersistentWorker)
+      (envPrivateBytes envDeltaTotalBytes : Nat) (reusedEnv : Bool)
+  | retryFresh (worker : PersistentWorker)
   | failed (err : String)
 
 private def runTargetOnWorker (w : PersistentWorker) (target : LakeEnv.WorkerTargetSetup)
-    (stripLakePlugin : Bool) : BaseIO StepResult := do
+    (stripLakePlugin : Bool) (cachePrefixLens : Array Nat) : BaseIO StepResult := do
   let reqId := w.nextReqId
   let lreq : Runner.LoopRequest := {
     reqId
     request := toRunnerRequest target stripLakePlugin
+    cachePrefixLens
   }
   let rawLineRes ← (do
     w.child.stdin.putStr ((Lean.toJson lreq).compress ++ "\n")
@@ -361,15 +435,34 @@ private def runTargetOnWorker (w : PersistentWorker) (target : LakeEnv.WorkerTar
   unless resp.ok do
     let _ ← (shutdownPersistentWorker w).toBaseIO
     return .failed s!"worker failed on {target.relPath}: {resp.error?.getD "unknown worker error"}"
+  if resp.retryFresh then
+    return .retryFresh w
   match validateWireComments target.relPath resp.comments with
   | .ok comments =>
     return .ok (RatchetCore.analyzeComments target.relPath comments) { w with nextReqId := reqId + 1 }
+      resp.envPrivateBytes resp.envDeltaTotalBytes resp.reusedEnv
   | .error e =>
     let _ ← (killAndShutdownPersistentWorker w).toBaseIO
     return .failed e
 
+private def maxWorkerPrivateBytes : Nat := 128 * 1024 * 1024
+
+private def heavyEnvDeltaBytes : Nat := 512 * 1024 * 1024
+
+private def maxWorkerDistinctEnvs : Nat := 128
+
+private structure ActiveWorker where
+  envKey : WorkerEnvKey
+  lastBatchKey : String
+  lastPrefix3Key : String
+  worker : PersistentWorker
+  cumulativePrivateBytes : Nat
+  distinctEnvs : Nat
+  hasHeavyUncached : Bool
+
 private structure PoolState where
-  nextBatchIdx : Nat
+  taken : Array Bool
+  firstUntaken : Nat
   results : Array (Option RatchetCore.FileAnalysis)
   firstError? : Option String
 
@@ -387,57 +480,205 @@ private def resolveEntryLean? (entryLeanTask? : Option (Task (Except IO.Error Sy
   | some t => some <$> IO.ofExcept (← IO.wait t)
   | none => throw <| IO.userError "internal error: missing staged shared Lean runner"
 
-private def runBatch (selfExe stageDir : System.FilePath)
-    (entryLeanTask? : Option (Task (Except IO.Error System.FilePath))) (batch : TargetBatch)
-    (poolMutex : Std.Mutex PoolState) : BaseIO Unit := do
-  let abortedBeforeStart ← poolMutex.atomically do
-    return (← get).firstError?.isSome
-  if abortedBeforeStart then
-    return
-  let entryLean? ← match ← (resolveEntryLean? entryLeanTask? batch.envKey.useSharedLean).toBaseIO with
+private def retireActiveWorker (poolMutex : Std.Mutex PoolState)
+    (active? : Option ActiveWorker) (aborting : Bool) : BaseIO Unit := do
+  match active? with
+  | none => pure ()
+  | some active =>
+    match ← (shutdownPersistentWorker active.worker).toBaseIO with
+    | .ok (exitCode, stderr) =>
+      if !aborting && exitCode != 0 then
+        recordFirstError poolMutex
+          s!"worker exited with code {exitCode} after batch{formatStderrSuffix stderr}"
+    | .error err =>
+      if !aborting then
+        recordFirstError poolMutex s!"failed to shut down worker cleanly: {err}"
+
+private def pickNextBatch (batches : Array TargetBatch)
+    (preferred? : Option (WorkerEnvKey × String × String)) (st : PoolState) :
+    Option (Fin batches.size) × PoolState := Id.run do
+  if st.firstError?.isSome then
+    return (none, st)
+  let mut start := st.firstUntaken
+  while start < batches.size && st.taken.getD start false do
+    start := start + 1
+  let st := { st with firstUntaken := start }
+  if hStart : start < batches.size then
+    let mut exactMatch? : Option (Fin batches.size) := none
+    let mut pref3Match? : Option (Fin batches.size) := none
+    let mut envMatch? : Option (Fin batches.size) := none
+    if let some (prefEnv, prefBatch, pref3) := preferred? then
+      for h : i in [start:batches.size] do
+        if !(st.taken.getD i false) then
+          let b := batches[i]
+          if b.envKey == prefEnv then
+            if b.batchKey == prefBatch then
+              exactMatch? := some ⟨i, h.upper⟩
+              break
+            else if !pref3.isEmpty && b.prefix3Key == pref3 && pref3Match?.isNone then
+              pref3Match? := some ⟨i, h.upper⟩
+            else if envMatch?.isNone then
+              envMatch? := some ⟨i, h.upper⟩
+    let chosen : Fin batches.size :=
+      match exactMatch? with
+      | some idx => idx
+      | none =>
+        match pref3Match? with
+        | some idx => idx
+        | none =>
+          match envMatch? with
+          | some idx => idx
+          | none => ⟨start, hStart⟩
+    let taken := st.taken.setIfInBounds chosen.1 true
+    let nextStart := if chosen.1 == start then start + 1 else start
+    return (some chosen, { st with taken, firstUntaken := nextStart })
+  else
+    return (none, st)
+
+private def shouldRecycleWorker (active : ActiveWorker) : Bool :=
+  active.cumulativePrivateBytes >= maxWorkerPrivateBytes ||
+    active.distinctEnvs >= maxWorkerDistinctEnvs
+
+private def spawnFreshActive (selfExe stageDir : System.FilePath)
+    (entryLeanTask? : Option (Task (Except IO.Error System.FilePath))) (envKey : WorkerEnvKey)
+    (poolMutex : Std.Mutex PoolState) : BaseIO (Option ActiveWorker) := do
+  let entryLean? ← match ← (resolveEntryLean? entryLeanTask? envKey.useSharedLean).toBaseIO with
     | .ok e? => pure e?
     | .error err =>
       recordFirstError poolMutex (toString err)
-      return
+      return none
   let abortedBeforeSpawn ← poolMutex.atomically do
     return (← get).firstError?.isSome
   if abortedBeforeSpawn then
-    return
-  let initWorker ← match ← (spawnPersistentWorker selfExe stageDir entryLean? batch.envKey).toBaseIO with
-    | .ok fresh => pure fresh
+    return none
+  let fresh ← match ← (spawnPersistentWorker selfExe stageDir entryLean? envKey).toBaseIO with
+    | .ok w => pure w
     | .error err =>
       recordFirstError poolMutex (toString err)
-      return
+      return none
+  return some {
+    envKey
+    lastBatchKey := ""
+    lastPrefix3Key := ""
+    worker := fresh
+    cumulativePrivateBytes := 0
+    distinctEnvs := 0
+    hasHeavyUncached := false
+  }
+
+private def shouldPreRetireForBatch (active : ActiveWorker) (batch : TargetBatch) : Bool :=
+  if active.envKey != batch.envKey then
+    true
+  else if active.hasHeavyUncached && weightTier batch.weight >= 1 then
+    batch.batchKey != active.lastBatchKey &&
+      (active.lastPrefix3Key.isEmpty || batch.prefix3Key != active.lastPrefix3Key)
+  else
+    false
+
+private def runBatchOnActive (selfExe stageDir : System.FilePath)
+    (entryLeanTask? : Option (Task (Except IO.Error System.FilePath))) (batch : TargetBatch)
+    (active? : Option ActiveWorker) (poolMutex : Std.Mutex PoolState) :
+    BaseIO (Option ActiveWorker) := do
+  let abortedBeforeStart ← poolMutex.atomically do
+    return (← get).firstError?.isSome
+  if abortedBeforeStart then
+    retireActiveWorker poolMutex active? true
+    return none
+  let mut curActive? := active?
+  if let some active := curActive? then
+    if shouldPreRetireForBatch active batch then
+      retireActiveWorker poolMutex (some active) false
+      curActive? := none
+      let failedOnRetire ← poolMutex.atomically do
+        return (← get).firstError?.isSome
+      if failedOnRetire then
+        return none
+  let initActive ← match curActive? with
+    | some active => pure active
+    | none =>
+      match ← spawnFreshActive selfExe stageDir entryLeanTask? batch.envKey poolMutex with
+      | some a => pure a
+      | none => return none
   let stripLakePlugin := !batch.envKey.useSharedLean
-  let rec loop (idx : Nat) (w : PersistentWorker)
-      (acc : Array (Nat × RatchetCore.FileAnalysis)) : BaseIO Unit := do
+  let rec loop (idx : Nat) (active : ActiveWorker)
+      (acc : Array (Nat × RatchetCore.FileAnalysis)) : BaseIO (Option ActiveWorker) := do
     if h : idx < batch.items.size then
       let aborted ← poolMutex.atomically do
         return (← get).firstError?.isSome
       if aborted then
-        let _ ← (shutdownPersistentWorker w).toBaseIO
-        return
+        retireActiveWorker poolMutex (some active) true
+        return none
       let (origIdx, target) := batch.items[idx]
-      match ← runTargetOnWorker w target stripLakePlugin with
-      | .ok analysis w' =>
-        loop (idx + 1) w' (acc.push (origIdx, analysis))
-      | .failed err =>
-        recordFirstError poolMutex err
+      let runStep (a : ActiveWorker) :
+          BaseIO (Option (RatchetCore.FileAnalysis × ActiveWorker)) := do
+        match ← runTargetOnWorker a.worker target stripLakePlugin batch.cachePrefixLens with
+        | .ok analysis w' privBytes deltaTotalBytes reusedEnv =>
+          let a' : ActiveWorker := {
+            a with
+            worker := w'
+            cumulativePrivateBytes :=
+              if reusedEnv then a.cumulativePrivateBytes
+              else a.cumulativePrivateBytes + privBytes
+            distinctEnvs :=
+              if reusedEnv then a.distinctEnvs
+              else a.distinctEnvs + 1
+            hasHeavyUncached :=
+              a.hasHeavyUncached || (!reusedEnv && deltaTotalBytes >= heavyEnvDeltaBytes)
+          }
+          return some (analysis, a')
+        | .retryFresh w' =>
+          retireActiveWorker poolMutex (some { a with worker := w' }) false
+          let failedOnRetire ← poolMutex.atomically do
+            return (← get).firstError?.isSome
+          if failedOnRetire then
+            return none
+          if a.distinctEnvs == 0 then
+            recordFirstError poolMutex s!"worker requested fresh retry on already-fresh process for {target.relPath}"
+            return none
+          let some freshActive ← spawnFreshActive selfExe stageDir entryLeanTask? batch.envKey poolMutex
+            | return none
+          match ← runTargetOnWorker freshActive.worker target stripLakePlugin batch.cachePrefixLens with
+          | .ok analysis w2 privBytes deltaTotalBytes _ =>
+            let a2 : ActiveWorker := {
+              freshActive with
+              worker := w2
+              cumulativePrivateBytes := privBytes
+              distinctEnvs := 1
+              hasHeavyUncached := deltaTotalBytes >= heavyEnvDeltaBytes
+            }
+            return some (analysis, a2)
+          | .retryFresh w2 =>
+            retireActiveWorker poolMutex (some { freshActive with worker := w2 }) true
+            recordFirstError poolMutex s!"worker requested repeated fresh retry for {target.relPath}"
+            return none
+          | .failed err =>
+            recordFirstError poolMutex err
+            return none
+        | .failed err =>
+          recordFirstError poolMutex err
+          return none
+      match ← runStep active with
+      | some (analysis, active') =>
+        loop (idx + 1) active' (acc.push (origIdx, analysis))
+      | none =>
+        return none
     else
-      match ← (shutdownPersistentWorker w).toBaseIO with
-      | .ok (exitCode, stderr) =>
-        if exitCode != 0 then
-          recordFirstError poolMutex
-            s!"worker exited with code {exitCode} after batch{formatStderrSuffix stderr}"
-        else
-          poolMutex.atomically do
-            modify fun (st : PoolState) =>
-              acc.foldl (init := st) fun s (origIdx, analysis) =>
-                { s with results := s.results.set! origIdx (some analysis) }
-      | .error err =>
-        recordFirstError poolMutex s!"failed to shut down worker cleanly: {err}"
+      poolMutex.atomically do
+        modify fun (st : PoolState) =>
+          acc.foldl (init := st) fun s (origIdx, analysis) =>
+            { s with results := s.results.set! origIdx (some analysis) }
+      let finishedActive := {
+        active with
+        lastBatchKey := batch.batchKey
+        lastPrefix3Key := batch.prefix3Key
+      }
+      if shouldRecycleWorker finishedActive then
+        retireActiveWorker poolMutex (some finishedActive) false
+        return none
+      else
+        return some finishedActive
   termination_by batch.items.size - idx
-  loop 0 initWorker (Array.emptyWithCapacity batch.items.size)
+  loop 0 initActive (Array.emptyWithCapacity batch.items.size)
 
 def runWorkerPool (selfExe stageDir : System.FilePath) (targets : Array LakeEnv.WorkerTargetSetup)
     (jobs : Nat) : IO (Array RatchetCore.FileAnalysis) := do
@@ -452,7 +693,8 @@ def runWorkerPool (selfExe stageDir : System.FilePath) (targets : Array LakeEnv.
   let batches := buildBatches targets jobs
   let workerCount := min jobs batches.size
   let poolMutex ← Std.Mutex.new {
-    nextBatchIdx := 0
+    taken := Array.replicate batches.size false
+    firstUntaken := 0
     results := Array.replicate targets.size none
     firstError? := none
     : PoolState
@@ -460,22 +702,21 @@ def runWorkerPool (selfExe stageDir : System.FilePath) (targets : Array LakeEnv.
   let mut tasks := Array.emptyWithCapacity workerCount
   for _ in [:workerCount] do
     let t ← BaseIO.asTask (prio := .dedicated) (do
+      let mut active? : Option ActiveWorker := none
       let mut keepGoing := true
       while keepGoing do
+        let preferred? := active?.map fun a => (a.envKey, a.lastBatchKey, a.lastPrefix3Key)
         let picked? : Option (Fin batches.size) ← poolMutex.atomically do
-          let st ← get
-          if st.firstError?.isSome then
-            return none
-          else if h : st.nextBatchIdx < batches.size then
-            let idx : Fin batches.size := ⟨st.nextBatchIdx, h⟩
-            set { st with nextBatchIdx := st.nextBatchIdx + 1 }
-            return some idx
-          else
-            return none
+          let (choice?, st') := pickNextBatch batches preferred? (← get)
+          set st'
+          return choice?
         match picked? with
         | none => keepGoing := false
         | some batchIdx =>
-          runBatch selfExe stageDir entryLeanTask? batches[batchIdx] poolMutex)
+          active? ← runBatchOnActive selfExe stageDir entryLeanTask? batches[batchIdx] active? poolMutex
+      let aborted ← poolMutex.atomically do
+        return (← get).firstError?.isSome
+      retireActiveWorker poolMutex active? aborted)
     tasks := tasks.push t
   for t in tasks do
     IO.wait t
