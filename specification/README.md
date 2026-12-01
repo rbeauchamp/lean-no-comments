@@ -6,7 +6,7 @@ This isolated Lake sub-package specifies the pure core (`NoCommentsCore`: `NoCom
 
 - **Proved**: Checked by Lean's kernel (`lake build --wfail` and `lake exe spec-check` inside `specification/`), depending solely on Lean's standard logical axioms (`propext`, `Classical.choice`, `Quot.sound`), with zero `sorry`.
 - **Confirmed**: Owner-confirmed in [confirmation.md](confirmation.md) and verified against the built specification via `LeanIntent.Confirmation.Read.check` in `specification/tools/check.lean`.
-- **Assumed**: An external toolchain, parser, JSON, or runtime harness behavior outside the pure proofs of `NoCommentsSpecification` and `NoComments.Core` (listed in [Trusted Computing Base and Open Boundaries](#trusted-computing-base-and-open-boundaries)).
+- **Assumed**: An external toolchain, parser, JSON, or runtime harness behavior outside the pure proofs of `NoCommentsSpecification`, `NoComments.Core`, and `NoComments.RatchetCore` (listed in [Trusted Computing Base and Open Boundaries](#trusted-computing-base-and-open-boundaries)).
 - **Measured**: An observation recorded from running the local build, linter, `spec-check`, `no-comments`, or `NoComments/TestListing.lean` on the pinned toolchain (`leanprover/lean4:v4.36.0`).
 - **Open**: Any remaining unresolved item; none currently remain for the 17 specified `NoCommentsCore` contracts (`Open: none`).
 
