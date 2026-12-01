@@ -9,12 +9,16 @@ import NoComments.Worker
 
 open NoComments
 
-private def toolVersion : String := "0.4.0"
+private def toolVersion : String := "0.5.0"
+
+private inductive CheckTarget where
+  | full (bootstrap : Bool)
+  | singleFile (file : String) (bootstrap : Bool)
+  | shard (spec : RatchetCore.ShardSpec)
 
 private inductive CommandMode where
   | inventory (file? : Option String) (asJson : Bool)
-  | check (file? : Option String) (baseRef? : Option String) (bootstrap : Bool)
-  deriving Repr
+  | check (target : CheckTarget) (baseRef? : Option String)
 
 private structure CliOptions where
   repo? : Option String := none
@@ -29,6 +33,7 @@ private def usageText : String :=
     "Usage:",
     "  no-comments inventory [<file>] [--file <file>] [--json] [--repo <dir>] [--config <path>] [--jobs <n>]",
     "  no-comments check [--file <file>] [--base-ref <ref>] [--bootstrap] [--repo <dir>] [--config <path>] [--jobs <n>]",
+    "  no-comments check --shard <s/K> [--base-ref <ref>] [--repo <dir>] [--config <path>] [--jobs <n>]",
     "  no-comments [--version | --help]"
   ]
 
@@ -36,6 +41,35 @@ private def requireArgValue (flag val : String) : Except String String := do
   if val == "" || val.startsWith "-" then
     throw s!"invalid value '{val}' for {flag}"
   return val
+
+private def applyFileFlag (st : CliOptions) (flag rawFile : String) : Except String CliOptions := do
+  match st.mode? with
+  | some (.inventory none asJson) =>
+    return { st with mode? := some (.inventory (some (← requireArgValue flag rawFile)) asJson) }
+  | some (.inventory (some _) _) =>
+    throw s!"duplicate target file '{rawFile}'"
+  | some (.check (.full bootstrap) baseRef?) =>
+    return { st with mode? := some (.check (.singleFile (← requireArgValue flag rawFile) bootstrap) baseRef?) }
+  | some (.check (.singleFile _ _) _) =>
+    throw s!"duplicate target file '{rawFile}'"
+  | some (.check (.shard _) _) =>
+    throw "--file cannot be combined with --shard"
+  | none =>
+    throw "--file must follow subcommand (`inventory` or `check`)"
+
+private def applyShardFlag (st : CliOptions) (raw : String) : Except String CliOptions := do
+  match st.mode? with
+  | some (.check (.full false) baseRef?) =>
+    let spec ← RatchetCore.parseShardSpec raw
+    return { st with mode? := some (.check (.shard spec) baseRef?) }
+  | some (.check (.full true) _) =>
+    throw "--shard cannot be combined with --bootstrap"
+  | some (.check (.singleFile _ _) _) =>
+    throw "--shard cannot be combined with --file"
+  | some (.check (.shard _) _) =>
+    throw "duplicate --shard"
+  | _ =>
+    throw "--shard is supported only with `check`"
 
 private def parseArgs (args : List String) (st : CliOptions := {}) :
     Except String CliOptions := do
@@ -69,21 +103,21 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
   | ["-j"] =>
     throw "missing integer after -j"
   | "--file" :: f :: rest =>
-    match st.mode? with
-    | some (.inventory none asJson) =>
-      parseArgs rest { st with mode? := some (.inventory (some (← requireArgValue "--file" f)) asJson) }
-    | some (.inventory (some _) _) =>
-      throw s!"duplicate target file '{f}'"
-    | some (.check none baseRef? bootstrap) =>
-      parseArgs rest { st with mode? := some (.check (some (← requireArgValue "--file" f)) baseRef? bootstrap) }
-    | some (.check (some _) _ _) =>
-      throw s!"duplicate target file '{f}'"
-    | none =>
-      throw "--file must follow subcommand (`inventory` or `check`)"
+    parseArgs rest (← applyFileFlag st "--file" f)
   | ["--file"] =>
     match st.mode? with
     | none => throw "--file must follow subcommand (`inventory` or `check`)"
+    | some (.check (.shard _) _) => throw "--file cannot be combined with --shard"
     | some _ => throw "missing path after --file"
+  | "--shard" :: raw :: rest =>
+    parseArgs rest (← applyShardFlag st raw)
+  | ["--shard"] =>
+    match st.mode? with
+    | some (.check (.full true) _) => throw "--shard cannot be combined with --bootstrap"
+    | some (.check (.singleFile _ _) _) => throw "--shard cannot be combined with --file"
+    | some (.check (.shard _) _) => throw "duplicate --shard"
+    | some (.check (.full false) _) => throw "missing shard specification '<s/K>' after --shard"
+    | _ => throw "--shard is supported only with `check`"
   | "--json" :: rest =>
     match st.mode? with
     | some (.inventory file? _) =>
@@ -94,9 +128,9 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
       throw "--json must follow `inventory`"
   | "--base-ref" :: ref :: rest =>
     match st.mode? with
-    | some (.check file? none bootstrap) =>
-      parseArgs rest { st with mode? := some (.check file? (some (← requireArgValue "--base-ref" ref)) bootstrap) }
-    | some (.check _ (some _) _) =>
+    | some (.check target none) =>
+      parseArgs rest { st with mode? := some (.check target (some (← requireArgValue "--base-ref" ref))) }
+    | some (.check _ (some _)) =>
       throw "duplicate --base-ref"
     | _ =>
       throw "--base-ref is supported only with `check` and requires a ref"
@@ -104,8 +138,12 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
     throw "--base-ref is supported only with `check` and requires a ref"
   | "--bootstrap" :: rest =>
     match st.mode? with
-    | some (.check file? baseRef? _) =>
-      parseArgs rest { st with mode? := some (.check file? baseRef? true) }
+    | some (.check (.full _) baseRef?) =>
+      parseArgs rest { st with mode? := some (.check (.full true) baseRef?) }
+    | some (.check (.singleFile f _) baseRef?) =>
+      parseArgs rest { st with mode? := some (.check (.singleFile f true) baseRef?) }
+    | some (.check (.shard _) _) =>
+      throw "--bootstrap cannot be combined with --shard"
     | _ =>
       throw "--bootstrap is supported only with `check`"
   | arg :: rest =>
@@ -120,31 +158,22 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
       if n == 0 then throw "--jobs must be at least 1"
       parseArgs rest { st with jobs? := some n }
     else if arg.startsWith "--file=" then
-      let f ← requireArgValue "--file=" (arg.drop 7).toString
-      match st.mode? with
-      | some (.inventory none asJson) =>
-        parseArgs rest { st with mode? := some (.inventory (some f) asJson) }
-      | some (.inventory (some _) _) =>
-        throw s!"duplicate target file '{f}'"
-      | some (.check none baseRef? bootstrap) =>
-        parseArgs rest { st with mode? := some (.check (some f) baseRef? bootstrap) }
-      | some (.check (some _) _ _) =>
-        throw s!"duplicate target file '{f}'"
-      | none =>
-        throw "--file must follow subcommand (`inventory` or `check`)"
+      parseArgs rest (← applyFileFlag st "--file=" (arg.drop 7).toString)
+    else if arg.startsWith "--shard=" then
+      parseArgs rest (← applyShardFlag st (arg.drop 8).toString)
     else if arg.startsWith "--base-ref=" then
       let ref ← requireArgValue "--base-ref=" (arg.drop 11).toString
       match st.mode? with
-      | some (.check file? none bootstrap) =>
-        parseArgs rest { st with mode? := some (.check file? (some ref) bootstrap) }
-      | some (.check _ (some _) _) =>
+      | some (.check target none) =>
+        parseArgs rest { st with mode? := some (.check target (some ref)) }
+      | some (.check _ (some _)) =>
         throw "duplicate --base-ref"
       | _ =>
         throw "--base-ref is supported only with `check`"
     else if arg == "inventory" && st.mode?.isNone then
       parseArgs rest { st with mode? := some (.inventory none false) }
     else if arg == "check" && st.mode?.isNone then
-      parseArgs rest { st with mode? := some (.check none none false) }
+      parseArgs rest { st with mode? := some (.check (.full false) none) }
     else if !arg.startsWith "-" then
       match st.mode? with
       | some (.inventory none asJson) =>
@@ -266,36 +295,54 @@ private def prepareStagedWorkspaces (selfExe repoRoot : System.FilePath)
       throw <| IO.userError s!"missing workspace setup result for {staged[idx].wsCfg.dir}"
   return allTargets
 
+private inductive TargetSelection where
+  | all
+  | singleFile (file : String)
+  | shard (spec : RatchetCore.ShardSpec)
+
 private def groupAndPrepareTargets (selfExe repoRoot : System.FilePath)
     (cfg : Config.RepoConfig) (classified : Array Config.ClassifiedFile)
-    (targetFile? : Option String) (stageDir : System.FilePath) (jobs : Nat) :
+    (selection : TargetSelection) (stageDir : System.FilePath) (jobs : Nat) :
     IO (Array LakeEnv.WorkerTargetSetup × Array String × Array String) := do
   let mut checkedFiles : Array String := #[]
   let mut excludedFiles : Array String := #[]
-  let mut perWs : Array (Array LakeEnv.SetupFileRequest) :=
-    Array.replicate cfg.workspaces.size #[]
-  let mut foundTarget := false
+  let mut checkedItems : Array (String × Nat × String × Bool) := #[]
   for item in classified do
     match item with
     | .excluded rel rule =>
       excludedFiles := excludedFiles.push rel
-      if targetFile? == some rel then
-        throw <| IO.userError s!"file '{rel}' is excluded by config ({rule.reason})"
+      if let .singleFile t := selection then
+        if t == rel then
+          throw <| IO.userError s!"file '{rel}' is excluded by config ({rule.reason})"
     | .checked rel wsIdx wsRel isTool =>
       checkedFiles := checkedFiles.push rel
-      let includeIt := match targetFile? with
-        | some t => t == rel
-        | none => true
-      if includeIt then
-        if targetFile? == some rel then
-          foundTarget := true
+      checkedItems := checkedItems.push (rel, wsIdx, wsRel, isTool)
+  let mut perWs : Array (Array LakeEnv.SetupFileRequest) :=
+    Array.replicate cfg.workspaces.size #[]
+  match selection with
+  | .all =>
+    for (rel, wsIdx, wsRel, isTool) in checkedItems do
+      perWs := perWs.modify wsIdx (·.push { relPath := rel, wsRelPath := wsRel, isTool })
+  | .singleFile t =>
+    let mut foundTarget := false
+    for (rel, wsIdx, wsRel, isTool) in checkedItems do
+      if t == rel then
+        foundTarget := true
         perWs := perWs.modify wsIdx (·.push { relPath := rel, wsRelPath := wsRel, isTool })
-  if let some t := targetFile? then
     unless foundTarget do
       throw <| IO.userError s!"target file '{t}' is not a tracked Lean file in {repoRoot}"
+  | .shard spec =>
+    let sortedChecked := RatchetCore.sortCheckedFiles checkedFiles
+    if let some dup := RatchetCore.firstDuplicateSorted sortedChecked.toList then
+      throw <| IO.userError s!"duplicate checked file '{dup}'"
+    let shardFiles := RatchetCore.selectShardFiles spec checkedFiles
+    let shardSet : Std.HashMap String Unit := shardFiles.foldl (fun m f => m.insert f ()) {}
+    for (rel, wsIdx, wsRel, isTool) in checkedItems do
+      if shardSet.contains rel then
+        perWs := perWs.modify wsIdx (·.push { relPath := rel, wsRelPath := wsRel, isTool })
   let mut stagedWorkspaces : Array StagedWorkspace := #[]
   for h : wsIdx in [:cfg.workspaces.size] do
-    let reqs := perWs[wsIdx]!
+    let reqs := perWs[wsIdx]?.getD #[]
     unless reqs.isEmpty do
       let wsStageDir := stageDir / s!"ws-{wsIdx}"
       IO.FS.createDirAll wsStageDir
@@ -370,31 +417,68 @@ private def runUserCli (rawArgs : List String) : IO Unit := do
     match mode with
     | .inventory file? asJson =>
       let targetRel? ← file?.mapM (ConfigIO.resolveTargetFile repoRoot)
+      let selection := match targetRel? with
+        | some rel => TargetSelection.singleFile rel
+        | none => TargetSelection.all
       let (targets, checkedFiles, excludedFiles) ←
-        groupAndPrepareTargets selfExe repoRoot cfg classified targetRel? stageDir jobs
+        groupAndPrepareTargets selfExe repoRoot cfg classified selection stageDir jobs
       let analyses ← Worker.runWorkerPool selfExe stageDir targets jobs
       if asJson then
         IO.println (formatRatchetJson analyses)
       else
         printHumanInventory analyses checkedFiles.size excludedFiles.size targetRel?
-    | .check file? baseRef? bootstrap =>
-      let targetRel? ← file?.mapM (ConfigIO.resolveTargetFile repoRoot)
-      let currentRatchet ← Ratchet.loadCurrentRatchet repoRoot cfg.ratchet
-      let (baseSha, baseRatchet?) ←
-        Ratchet.resolveBaseRatchet repoRoot cfg.ratchet baseRef? bootstrap
-      let usedBootstrap := baseRatchet?.isNone
-      let (targets, checkedFiles, excludedFiles) ←
-        groupAndPrepareTargets selfExe repoRoot cfg classified targetRel? stageDir jobs
-      let analyses ← Worker.runWorkerPool selfExe stageDir targets jobs
-      match RatchetCore.validateCheck analyses checkedFiles excludedFiles currentRatchet baseRatchet? targetRel? with
-      | .error e => throw <| IO.userError e
-      | .ok () =>
-        let totalComments := analyses.foldl (fun acc a => acc + a.comments.size) 0
-        let totalLines := analyses.foldl (fun acc a => acc + a.lines) 0
-        let shortSha := if baseSha.length > 12 then (baseSha.take 12).toString else baseSha
-        let bootstrapNote := if usedBootstrap then s!" [bootstrap: no base ratchet at {shortSha}]" else ""
-        let exclNote := if targetRel?.isNone && !excludedFiles.isEmpty then s!" ({excludedFiles.size} excluded)" else ""
-        IO.println s!"ok: {analyses.size} file(s) checked{exclNote}, {totalComments} comment(s), {totalLines} line(s), merge-base {shortSha}{bootstrapNote}"
+    | .check target baseRef? =>
+      match target with
+      | .full bootstrap =>
+        let currentRatchet ← Ratchet.loadCurrentRatchet repoRoot cfg.ratchet
+        let (baseSha, baseRatchet?) ←
+          Ratchet.resolveBaseRatchet repoRoot cfg.ratchet baseRef? bootstrap
+        let usedBootstrap := baseRatchet?.isNone
+        let (targets, checkedFiles, excludedFiles) ←
+          groupAndPrepareTargets selfExe repoRoot cfg classified .all stageDir jobs
+        let analyses ← Worker.runWorkerPool selfExe stageDir targets jobs
+        match RatchetCore.validateCheck analyses checkedFiles excludedFiles currentRatchet baseRatchet? none with
+        | .error e => throw <| IO.userError e
+        | .ok () =>
+          let totalComments := analyses.foldl (fun acc a => acc + a.comments.size) 0
+          let totalLines := analyses.foldl (fun acc a => acc + a.lines) 0
+          let shortSha := if baseSha.length > 12 then (baseSha.take 12).toString else baseSha
+          let bootstrapNote := if usedBootstrap then s!" [bootstrap: no base ratchet at {shortSha}]" else ""
+          let exclNote := if !excludedFiles.isEmpty then s!" ({excludedFiles.size} excluded)" else ""
+          IO.println s!"ok: {analyses.size} file(s) checked{exclNote}, {totalComments} comment(s), {totalLines} line(s), merge-base {shortSha}{bootstrapNote}"
+      | .singleFile file bootstrap =>
+        let targetRel ← ConfigIO.resolveTargetFile repoRoot file
+        let currentRatchet ← Ratchet.loadCurrentRatchet repoRoot cfg.ratchet
+        let (baseSha, baseRatchet?) ←
+          Ratchet.resolveBaseRatchet repoRoot cfg.ratchet baseRef? bootstrap
+        let usedBootstrap := baseRatchet?.isNone
+        let (targets, checkedFiles, excludedFiles) ←
+          groupAndPrepareTargets selfExe repoRoot cfg classified (.singleFile targetRel) stageDir jobs
+        let analyses ← Worker.runWorkerPool selfExe stageDir targets jobs
+        match RatchetCore.validateCheck analyses checkedFiles excludedFiles currentRatchet baseRatchet? (some targetRel) with
+        | .error e => throw <| IO.userError e
+        | .ok () =>
+          let totalComments := analyses.foldl (fun acc a => acc + a.comments.size) 0
+          let totalLines := analyses.foldl (fun acc a => acc + a.lines) 0
+          let shortSha := if baseSha.length > 12 then (baseSha.take 12).toString else baseSha
+          let bootstrapNote := if usedBootstrap then s!" [bootstrap: no base ratchet at {shortSha}]" else ""
+          IO.println s!"ok: {analyses.size} file(s) checked, {totalComments} comment(s), {totalLines} line(s), merge-base {shortSha}{bootstrapNote}"
+      | .shard spec =>
+        let currentRatchet ← Ratchet.loadCurrentRatchet repoRoot cfg.ratchet
+        let (baseSha, baseRatchet?) ←
+          Ratchet.resolveBaseRatchet repoRoot cfg.ratchet baseRef? false
+        unless baseRatchet?.isSome do
+          throw <| IO.userError "missing merge-base ratchet for sharded check"
+        let (targets, checkedFiles, excludedFiles) ←
+          groupAndPrepareTargets selfExe repoRoot cfg classified (.shard spec) stageDir jobs
+        let analyses ← Worker.runWorkerPool selfExe stageDir targets jobs
+        match RatchetCore.validateShardCheck analyses checkedFiles excludedFiles currentRatchet baseRatchet? spec with
+        | .error e => throw <| IO.userError e
+        | .ok () =>
+          let totalComments := analyses.foldl (fun acc a => acc + a.comments.size) 0
+          let totalLines := analyses.foldl (fun acc a => acc + a.lines) 0
+          let shortSha := if baseSha.length > 12 then (baseSha.take 12).toString else baseSha
+          IO.println s!"ok: shard {spec.index}/{spec.count}: {analyses.size}/{checkedFiles.size} file(s) checked ({excludedFiles.size} excluded), {totalComments} comment(s), {totalLines} line(s), merge-base {shortSha}"
   finally
     if (← stageDir.pathExists) then
       IO.FS.removeDirAll stageDir
