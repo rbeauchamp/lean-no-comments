@@ -45,6 +45,22 @@ heavy_steps:
 
 test:
   no_surface: proceed
+  # Deterministic fast-path for pure specification proofs and plain Markdown docs: skips the LLM
+  # Verify analyzer turn once `commands.test` passes cleanly and every changed file is a canonical
+  # 100644 regular file matching `allow_paths` (preserving `test.tests_as_evidence` listing checks).
+  # Executing core/CLI code (`NoComments/**`), `specification/tools/**`, and build/CI/config files
+  # stay outside `allow_paths` and continue running full LLM Verify. Honored only from the trusted
+  # default-branch copy of this file.
+  no_surface_fast_path:
+    mode: exhaustive-deterministic
+    allow_paths:
+      - "specification/NoCommentsSpecification/**/*.lean"
+      - "specification/NoCommentsSpecification.lean"
+      - "specification/README.md"
+      - "specification/confirmation.md"
+      - "README.md"
+      - "CONTRIBUTING.md"
+    require_reason: "commands.test exhaustively runs `lake build --wfail`, `lake lint`, `specification/` `lake build --wfail`/`lake lint`/`spec-check`, `./.lake/build/bin/no-comments check`, and `NoComments/TestListing.lean --check` over `specification/NoCommentsSpecification/`, and the allowlisted Markdown docs have no runtime execution surface; `NoComments/**` and `specification/tools/**` stay outside `allow_paths`."
   instructions: |
     `lean-no-comments` establishes core comment extraction, token-boundary safety, byte coverage,
     distinct line counting, multiset monotonicity, `.no-comments.json` parsing/classification, and
