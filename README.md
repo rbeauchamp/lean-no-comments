@@ -4,6 +4,21 @@ Ratcheted, formally backed ban on comments in Lean 4 repositories (`leanprover/l
 
 `no-comments` enforces a zero-growth comment policy across single- or multi-workspace Lean 4 codebases while letting teams drain legacy comments down safely over time. It elaborates every tracked `.lean` file in native compiled workers, extracts every line (`--`), block (`/- ... -/`), doc (`/-- ... -/`), and module-doc (`/-! ... -/`) comment using a pure formally verified core (`NoComments.Core`), tracks per-file comment fingerprints and distinct line counts in a checked-in ratchet, and rejects any PR that introduces new comments, increases comment lines, drops tracked files from coverage, or weakens a merge-base ratchet.
 
+<figure>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tcb-and-ratchet-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/tcb-and-ratchet-light.svg">
+    <img alt="lean-no-comments architecture showing strict TCB separation between the proved pure NoCommentsCore and the unclaimed NoCommentsCLI harness, above a downward-only monotonic ratchet chart draining comments from baseline to zero while rejecting any new comment." src="docs/assets/tcb-and-ratchet-light.svg" width="680" height="520">
+  </picture>
+</p>
+<figcaption>
+
+*Strict TCB split separating the proved pure core (`NoCommentsCore`) from the unclaimed CLI harness (`NoCommentsCLI`), enforcing a downward-only merge-base ratchet toward `[]` (see [Trusted Computing Base](#trusted-computing-base-tcb)).*
+
+</figcaption>
+</figure>
+
 ## Quick Start & CLI Overview
 
 1. **Install or build `no-comments`:** Download a SHA-256-verified binary from the [latest GitHub Release](https://github.com/rbeauchamp/lean-no-comments/releases/latest) or build from source against `leanprover/lean4:v4.36.0` (see [Installation & Verification](#installation--verification)).
