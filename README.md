@@ -1,8 +1,27 @@
 # lean-no-comments
 
-Ratcheted, formally backed ban on comments in Lean 4 repositories (`leanprover/lean4:v4.36.0`).
+Adopt a zero-comment standard in Lean 4 (`leanprover/lean4:v4.36.0`) without breaking your existing repository.
 
-`no-comments` enforces a zero-growth comment policy across single- or multi-workspace Lean 4 codebases while letting teams drain legacy comments down safely over time. It elaborates every tracked `.lean` file in native compiled workers, extracts every line (`--`), block (`/- ... -/`), doc (`/-- ... -/`), and module-doc (`/-! ... -/`) comment using a pure formally verified core (`NoComments.Core`), tracks per-file comment fingerprints and distinct line counts in a checked-in ratchet, and rejects any PR that introduces new comments, increases comment lines, drops tracked files from coverage, or weakens a merge-base ratchet.
+Comments in Lean 4 files easily rot as types and proofs evolve, yet naive `grep` checks trip over `--` inside strings and literals—and an instant hard ban blocks existing repositories from adopting it. `lean-no-comments` lets you start on day one:
+
+- **Parser-accurate:** Uses Lean's real parser to detect every comment form (`--`, `/- ... -/`, `/-- ... -/`, and `/-! ... -/`) while ignoring strings and literals.
+- **Adopt incrementally with a downward ratchet:** Locks your current comment baseline on day one, blocks any PR that adds new comments or weakens the baseline, and lets you drain legacy comments toward zero at your own pace.
+- **Fast and formally backed:** Runs in parallel across single- or multi-workspace Lean 4 repositories in CI, with its core scanning and ratchet decision logic formally proved in Lean 4 (see [Quick Start](#quick-start--cli-overview) and [Trusted Computing Base](#trusted-computing-base-tcb) below).
+
+<figure>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/comment-ratchet-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/comment-ratchet-light.svg">
+    <img alt="How lean-no-comments helps Lean 4 repositories adopt a zero-comment policy incrementally: a downward-only comment ratchet drains legacy comments from a day-1 baseline to zero while blocking new comments in CI, backed by Lean's real parser (ignoring strings and literals), incremental day-1 adoption, and a formally proved decision core." src="docs/assets/comment-ratchet-light.svg" width="680" height="520">
+  </picture>
+</p>
+<figcaption>
+
+*How the downward-only comment ratchet lets existing Lean 4 repositories adopt a zero-comment policy on day one and drain safely to zero without a big-bang rewrite (see [Quick Start](#quick-start--cli-overview) and [Trusted Computing Base](#trusted-computing-base-tcb) below).*
+
+</figcaption>
+</figure>
 
 ## Quick Start & CLI Overview
 
