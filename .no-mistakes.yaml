@@ -14,7 +14,8 @@ commands:
     set -eu
     lake build --wfail
     env -u REGULA_FULL lake lint
-    lake build no-comments
+    lake build --wfail NoCommentsCLI
+    lake build --wfail no-comments
     (
       cd specification
       lake build --wfail

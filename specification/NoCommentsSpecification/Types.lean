@@ -1,7 +1,6 @@
 module
 
 public import LeanIntent.Declared
-public import LeanIntent.Degenerate
 public import NoComments.Core
 public import NoComments.Config
 public import NoComments.RatchetCore

@@ -1,7 +1,5 @@
 module
 
-public import LeanIntent.Degenerate
-public import LeanIntent.TrivialWitnesses
 public import LeanIntent.Progress
 public import Std.Data.HashMap.Lemmas
 public import NoCommentsSpecification.AdequacyCore

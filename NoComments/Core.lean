@@ -3,7 +3,6 @@ module
 public import Lean.Parser.Command
 public import Lean.Parser.StrInterpolation
 public import Std.Data.HashMap
-import Std.Data.HashMap.Lemmas
 
 open Lean
 

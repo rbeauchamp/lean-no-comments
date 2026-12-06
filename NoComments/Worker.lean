@@ -1,4 +1,3 @@
-import Lean
 import Lake.DSL.Extensions
 import Lake.Load.Lean.Elab
 import Std.Sync.Mutex

@@ -1,10 +1,7 @@
 module
 
-public import Lean.Data.Json
-public import Std.Data.HashMap
 public import NoComments.Core
 public import NoComments.Config
-import Std.Data.HashMap.Lemmas
 
 namespace NoComments.RatchetCore
 

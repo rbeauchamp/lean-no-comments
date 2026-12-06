@@ -187,7 +187,8 @@ git clone https://github.com/rbeauchamp/lean-no-comments.git
 cd lean-no-comments
 lake build --wfail
 env -u REGULA_FULL lake lint
-lake build no-comments
+lake build --wfail NoCommentsCLI
+lake build --wfail no-comments
 (cd specification && lake build --wfail && env -u REGULA_FULL lake lint && lake build spec-check --wfail && lake exe spec-check)
 ./.lake/build/bin/no-comments check
 ```

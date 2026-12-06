@@ -12,6 +12,11 @@ rev = "v0.17.3"
 autoImplicit = false
 relaxedAutoImplicit = false
 warningAsError = true
+linter.redundantVisibility = true
+linter.omit = true
+linter.extra.dupNamespace = true
+linter.extra.unnecessarySeqFocus = true
+linter.extra.unreachableTactic = true
 
 [[lean_lib]]
 name = "NoCommentsCore"

@@ -17,7 +17,7 @@ This repository (`rbeauchamp/lean-no-comments`) is **public** and self-contained
 - **`NoCommentsCLI`** (unclaimed thin runtime harness) and **`no-comments` executable**:
   - `NoComments.ConfigIO`, `NoComments.Ratchet`, `NoComments.Runner`, `NoComments.LakeEnv`, `NoComments.Worker`, `NoComments.TestListing`, and `NoComments.Main` isolate all `IO`, filesystem, `git`, `Lake`, and worker-process effects outside `NoCommentsCore`.
   - `lakefile.toml` intentionally sets `defaultTargets = ["NoCommentsCore"]` so strict logical linting (`lake lint`) audits every pure decision module without claiming `NoCommentsCLI` or the CLI binary.
-- **`specification/` (`NoCommentsSpecification` and `spec-check`):** Isolated Lake sub-package proving adequacy, blind second-model comparison, owner confirmation, end-to-end refinement, required-theorem coverage, and compiled IR reachability from `no-comments` without adding specification dependency weight to the shipped binary.
+- **`specification/` (`NoCommentsSpecification` and `spec-check`):** Isolated Lake sub-package proving adequacy, blind second-model comparison, owner confirmation, end-to-end refinement, required-theorem coverage, compiled IR reachability from `no-comments`, and fail-closed `Lean.ExtraModUses` post-build `.olean` unused- and duplicate-direct-import verification across all tracked root and specification modules without adding specification dependency weight to the shipped binary.
 
 ## Required Build & Verification Commands
 
@@ -26,7 +26,8 @@ Run these checks locally before committing or opening a PR:
 ```sh
 lake build --wfail
 env -u REGULA_FULL lake lint
-lake build no-comments
+lake build --wfail NoCommentsCLI
+lake build --wfail no-comments
 (cd specification && lake build --wfail && env -u REGULA_FULL lake lint && lake build spec-check --wfail && lake exe spec-check)
 ./.lake/build/bin/no-comments inventory
 ./.lake/build/bin/no-comments check

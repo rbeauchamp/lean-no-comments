@@ -279,7 +279,7 @@ jobs:
           set -euo pipefail
           lake build --wfail
           lake lint
-          lake build no-comments
+          lake build --wfail no-comments
           (cd specification && lake build --wfail)
 
       - name: Run self-check and TestListing verification
