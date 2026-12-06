@@ -1,4 +1,3 @@
-import Lean
 import Lake
 import Lake.CLI.Serve
 import Lake.Load.Config

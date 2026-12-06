@@ -757,13 +757,13 @@ theorem pathDirectories_mem_nested_tests (pre rest : String) :
 
 end
 
-private unsafe def enableInitializersImpl : IO Unit :=
+unsafe def enableInitializersImpl : IO Unit :=
   Lean.enableInitializersExecution
 
 @[implemented_by enableInitializersImpl]
-private def enableInitializers : IO Unit := pure ()
+def enableInitializers : IO Unit := pure ()
 
-private def loadPackageConfig (elanInstall? : Option Lake.ElanInstall)
+def loadPackageConfig (elanInstall? : Option Lake.ElanInstall)
     (leanInstall? : Option Lake.LeanInstall) (lakeInstall? : Option Lake.LakeInstall) :
     EIO Lake.CliError Lake.LoadConfig := do
   let some wsDir ← Lake.resolvePath? "."
@@ -788,7 +788,7 @@ private def loadPackageConfig (elanInstall? : Option Lake.ElanInstall)
     updateToolchain := true
   }
 
-private def readLakeTestDriver : IO String := do
+def readLakeTestDriver : IO String := do
   let installs ← Lake.findInstall?
   let loaded ← (((loadPackageConfig installs.1 installs.2.1 installs.2.2).adapt toString >>= fun config =>
     liftM (m := EIO String) ((Lake.loadPackage config).toBaseIO : BaseIO _)) :
@@ -798,7 +798,7 @@ private def readLakeTestDriver : IO String := do
   | .ok none => throw <| IO.userError "Lake failed to load package configuration"
   | .ok (some pkg) => return pkg.testDriver
 
-private def listTrackedLeanFiles : IO (Array String) := do
+def listTrackedLeanFiles : IO (Array String) := do
   let out ← IO.Process.output {
     cmd := "git"
     args := #["ls-files", "--full-name", "-z", "--", "*.lean"]
@@ -810,7 +810,7 @@ private def listTrackedLeanFiles : IO (Array String) := do
     throw <| IO.userError "git ls-files returned no Lean files"
   return files
 
-private def parseLeanEnv : IO Environment := do
+def parseLeanEnv : IO Environment := do
   initSearchPath (← findSysroot)
   enableInitializers
   let ictx := Parser.mkInputContext "import Lean\nimport Lake\n" "<init>"
@@ -822,7 +822,7 @@ private def parseLeanEnv : IO Environment := do
     throw <| IO.userError s!"failed to initialize Lean parser environment:\n{String.join shown}"
   return env
 
-private def parseCommands (ictx : Parser.InputContext) (pmctx : Parser.ParserModuleContext)
+def parseCommands (ictx : Parser.InputContext) (pmctx : Parser.ParserModuleContext)
     (file : String) (ps : Parser.ModuleParserState) (msgs : MessageLog)
     (acc : Array Syntax) : Except String (Array Syntax) :=
   let (cmd, ps', msgs') := Parser.parseCommand ictx pmctx ps msgs

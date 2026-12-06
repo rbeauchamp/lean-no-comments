@@ -1,9 +1,7 @@
 module
 
 import all Init.Data.String.Search
-import all Init.Data.String.Basic
 import all Init.Data.String.Slice
-import all Init.Data.Range.Basic
 import all Lean.Data.Json.Basic
 import all NoComments.Config
 public import LeanIntent.Refinement

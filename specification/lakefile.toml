@@ -21,6 +21,11 @@ path = ".."
 autoImplicit = false
 relaxedAutoImplicit = false
 warningAsError = true
+linter.redundantVisibility = true
+linter.omit = true
+linter.extra.dupNamespace = true
+linter.extra.unnecessarySeqFocus = true
+linter.extra.unreachableTactic = true
 
 [[lean_lib]]
 name = "NoCommentsSpecification"
@@ -28,4 +33,5 @@ name = "NoCommentsSpecification"
 [[lean_exe]]
 name = "spec-check"
 root = "tools.check"
+needs = ["@lean-no-comments/NoCommentsCLI"]
 supportInterpreter = true

@@ -1,10 +1,6 @@
 module
 
-import all Init.Data.String.Search
-import all Init.Data.String.Basic
-import all Init.Data.String.Subslice
 import all Init.Data.Nat.ToString
-import all Init.Data.ByteArray.Basic
 import all Init.Meta.Defs
 public import LeanIntent.Refinement
 public import Std.Data.HashMap.Lemmas
@@ -1793,7 +1789,10 @@ theorem sourceOrder_meets : sourceOrderRecord.Meets NoComments.Core.sourceOrder 
           (le := fun a b : Nat × (Nat × NoComments.Core.Comment) => decide (a.1 ≤ b.1))
           (fun _ _ _ h1 h2 => decide_eq_true (Nat.le_trans (of_decide_eq_true h1) (of_decide_eq_true h2)))
           (fun a b => by
-            by_cases h : a.1 ≤ b.1 <;> simp [h] <;> omega)
+            by_cases h : a.1 ≤ b.1
+            · simp [h]
+            · simp [h]
+              omega)
           acc.spans.toList
     have hnd : (entries.map (·.1)).Nodup :=
       (hperm.map (·.1)).nodup_iff.mpr (nodup_fst_of_pairwise_bne _ acc.spans.distinct_keys_toList)

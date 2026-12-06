@@ -1,9 +1,6 @@
 module
 
-import all Init.Data.String.Search
 import all Init.Data.String.Substring
-import all Init.Data.String.Basic
-import all Init.Data.String.Slice
 import all Lean.Data.Json.Basic
 public import Std.Data.HashMap.Lemmas
 public import NoCommentsSpecification.BlindSecondModel

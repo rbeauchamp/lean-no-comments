@@ -33,13 +33,14 @@ jobs:
       - name: Install Lean from lean-toolchain with SHA-256 verification
         uses: ./.github/actions/install-lean
 
-      - name: Build NoCommentsCore, run Regula lint, and build no-comments
+      - name: Build NoCommentsCore, run Regula lint, and build NoCommentsCLI and no-comments
         shell: bash
         run: |
           set -euo pipefail
           lake build --wfail
           env -u REGULA_FULL lake lint
-          lake build no-comments
+          lake build --wfail NoCommentsCLI
+          lake build --wfail no-comments
 
       - name: Build and verify isolated specification sub-package
         shell: bash

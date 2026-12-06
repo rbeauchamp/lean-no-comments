@@ -29,7 +29,8 @@ Run these commands cleanly before opening or updating a pull request:
 ```sh
 lake build --wfail
 env -u REGULA_FULL lake lint
-lake build no-comments
+lake build --wfail NoCommentsCLI
+lake build --wfail no-comments
 (cd specification && lake build --wfail && env -u REGULA_FULL lake lint && lake build spec-check --wfail && lake exe spec-check)
 ./.lake/build/bin/no-comments inventory
 ./.lake/build/bin/no-comments check

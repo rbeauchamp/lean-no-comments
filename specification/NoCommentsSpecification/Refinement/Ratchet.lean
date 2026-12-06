@@ -1,9 +1,6 @@
 module
 
-import all Init.Data.Range.Basic
 import all Lean.Data.Json.Basic
-import all NoComments.Config
-import all NoComments.Core
 import all NoComments.RatchetCore
 public import LeanIntent.Refinement
 public import Std.Data.HashMap.Lemmas

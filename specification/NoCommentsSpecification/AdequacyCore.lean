@@ -1193,7 +1193,12 @@ theorem missingFromModel_meets : missingFromRecord.Meets missingFromModel := by
       intro acc
       simp only [List.foldl_cons, List.count_cons]
       rw [ih, List.count_erase]
-      split <;> rename_i h <;> simp_all <;> omega
+      split
+      · rename_i h
+        simp_all
+        omega
+      · rename_i h
+        simp_all
   exact nomatch hp
 
 theorem missingFrom_o2 : O2 missingFromRecord := by
