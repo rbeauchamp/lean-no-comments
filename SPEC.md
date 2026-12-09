@@ -43,7 +43,7 @@ Every theorem in `NoComments/Core.lean`, `NoComments/RatchetCore.lean`, and `spe
 ### Unproved Harness TCB (`NoCommentsCLI` and External Boundaries)
 
 - **Unproved `NoCommentsCLI` and binary modules (`NoComments.ConfigIO`, `NoComments.Init`, `NoComments.Ratchet`, `NoComments.Runner`, `NoComments.LakeEnv`, `NoComments.Worker`, `NoComments.TestListing`, and `NoComments.Main`):** Filesystem reads/writes, `no-comments init` Lake workspace auto-discovery and config/ratchet file creation ahead of the proved pure validators, raw JSON parsing via `Lean.Json.parse` (`NoComments.ConfigIO.loadConfig`, `NoComments.Ratchet.loadCurrentRatchet`, and `NoComments.Ratchet.resolveBaseRatchet`) ahead of the proved pure `Lean.Json` decoders (`NoComments.Config.parseConfigJson` and `NoComments.RatchetCore.parseRatchetJson`), subprocess execution, CLI flag parsing and `--shard` target dispatch (with multi-job CI responsible for running and requiring all `K` shards `0/K`..`(K-1)/K` against the same commit), multi-worker IPC, `lakefile.toml` / workspace discovery, structural `.olean` `parserExtension`-transparency scanning (`--scan-oleans`) and closed syntax-inert command skipping with fail-closed fallback to full elaboration, and the persistent-worker isolation boundary (files scheduled onto the same bounded persistent worker within an identical runtime environment share an OS process and assume elaborated commands and imported plugins/initializers do not depend on per-file isolation of process-global mutable state such as imported `IO.Ref`s, native plugin globals, or OS environment mutations).
-- **Installer and CI wrapper scripts (`scripts/install.sh`, `scripts/release-checksums.txt`, and `action.yml`):** Release-tag resolution, HTTPS download (`curl`), SHA-256 sidecar/digest verification (`awk`, `sha256sum`/`shasum`), optional `origin/<branch>` ref fetching, and CLI argument dispatch outside the Lean binary.
+- **Installer and CI wrapper scripts (`scripts/install.sh`, `scripts/release-checksums.txt`, and `action.yml`):** Release-tag resolution, HTTPS download (`curl`), SHA-256 sidecar/digest verification (`awk`, `sha256sum`/`shasum`), optional `origin/<branch>` ref fetching, CLI argument dispatch, and `require-zero` inventory-summary matching (`tail`, `grep`) outside the Lean binary.
 - **Lean `v4.36.0` runtime and parser/elaboration internals:** Dynamic library loader (`Lean.loadDynlib`, `Lean.loadPlugin`), opaque `Lean.Json.parse` / `Json.Parser.anyCore`, `Lean.readModuleData` / `Lean.readModuleDataParts`, `Lean.Parser.parseHeader`, `Lean.importModulesCore` / `Lean.finalizeImport` / `Lean.getRegularInitAttrModIdxs`, `Elab.checkDeprecatedImports`, `Elab.checkModuleNamePortability`, `Elab.Frontend.elabCommandAtFrontend`, `Elab.derivingHandlersRef`, and `Parser.parseCommand` / `Parser.parserExtension` / `Parser.tokenFn` / `Parser.interpolatedStrFn` / `Parser.symbolFn`.
 - **Lake and toolchain checks:** Workspace/environment evaluation (`lake env`, `Lake.loadWorkspace`, `Lake.setupServerModule`, `Lake.dirExt`, `lake setup-file --no-build`) and toolchain version checks (`lean --version` version + commit hash).
 - **Git and operating-system behavior:** Git invocation (`git ls-files --full-name -z -- '*.lean'`, `git ls-files --full-name -z -- lakefile.toml lakefile.lean '*/lakefile.toml' '*/lakefile.lean'`, `git merge-base`, `git ls-tree`, `git show`) and operating-system filesystem behavior.
@@ -98,7 +98,7 @@ Run `no-comments init` to generate `.no-comments.json` automatically for single-
 
 | Command | Purpose | Key Flags |
 | :--- | :--- | :--- |
-| `no-comments init` | Auto-discover Lake workspaces, write `.no-comments.json` and initial ratchet, and verify with bootstrap check | `[--ratchet <path>]`, `[--force]`, `[--base-ref <ref>]`, `[--repo <dir>]`, `[--config <path>]`, `[--jobs <n>]` |
+| `no-comments init` | Auto-discover Lake workspaces, write `.no-comments.json` and initial ratchet, and verify with bootstrap check | `--ratchet <path>`, `--force`, `--base-ref <ref>`, `--repo <dir>`, `--config <path>`, `--jobs <n>` |
 | `no-comments inventory` | Audit tracked `.lean` files or emit canonical ratchet JSON | `[<file>]`, `--file <file>`, `--json`, `--repo <dir>`, `--config <path>`, `--jobs <n>` |
 | `no-comments check` | Enforce exact ratchet sync and merge-base monotonicity | `[--file <file>]`, `--shard <s/K>`, `--base-ref <ref>`, `--bootstrap`, `--repo <dir>`, `--config <path>`, `--jobs <n>` |
 | `no-comments --version` / `--help` | Print binary version + compiled Lean version or CLI usage | `--version` (`-V`), `--help` (`-h`) |
@@ -113,7 +113,7 @@ no-comments [--version | --help]
 
 ### Subcommands & Flags
 
-- `init`: Discovers Lake workspaces (`lakefile.toml` / `lakefile.lean`) in the Git repository, wires minimal `excludePrefixes` for nested workspaces, validates exhaustive file coverage and live baseline scan in memory before writing `.no-comments.json` and `comment-ratchet.json` (or `--ratchet <path>`), and verifies the persisted files pass `check --bootstrap`. Refuses to overwrite existing files unless `--force` is passed, and always refuses symlinks or non-regular files.
+- `init`: Discovers Git-tracked Lake workspaces (`lakefile.toml` / `lakefile.lean`, plus an untracked regular root lakefile if present), wires minimal `excludePrefixes` for nested workspaces, validates exhaustive file coverage and live baseline scan in memory before writing `.no-comments.json` (or `--config <path>`) and `comment-ratchet.json` (or `--ratchet <path>`), and reloads and verifies the persisted files pass `check --bootstrap`. Refuses to overwrite existing regular files unless `--force` is passed, and always refuses symlinks or non-regular targets, symlinked or non-directory parent paths, `..` traversal segments, and colliding config/ratchet paths.
 - `inventory [<file>]`: Audits all checked files (or one target file) and prints per-file counts and repository totals. Pass `--json` to emit the canonical sorted ratchet JSON (`[]` when zero comments remain).
 - `check`: Verifies (1) exact sync between live Lean comments and the checked-in ratchet file, and (2) strict monotonicity (`missingFrom live base` empty and `liveLines ≤ baseLines` per file) against the ratchet at `git merge-base HEAD <base-ref>`. Fails closed whenever `merge-base` cannot be computed or `<base-ref>` does not exist.
 - `--ratchet <path>` / `--ratchet=<path>`: Repository-relative ratchet file path written by `init` (defaults to `comment-ratchet.json`). Supported only with `init`.
@@ -139,8 +139,8 @@ Pin `rbeauchamp/lean-no-comments` to a full 40-hex commit SHA after `actions/che
 Supported inputs:
 
 - `version`: Release tag (e.g. `v0.5.0`); when omitted, derived automatically from the action checkout's `NoComments/Main.lean` `toolVersion`.
-- `sha256-linux-x86_64` / `sha256-darwin-arm64`: Optional 64-hex lowercase SHA-256 digest overrides. When omitted, `action.yml` checks `scripts/release-checksums.txt` for an exact `(version, asset)` match and otherwise downloads and validates the single-line `no-comments-<target>.sha256` release sidecar before `chmod 0755`.
-- `base-ref` (default `origin/main`), `fetch-base-ref` (default `true`, fetches `origin/<branch>` if missing locally), `repo` (default `.`), `config`, `shard`, `jobs`, `bootstrap` (default `false`), and `require-zero` (default `false`, also asserts `no-comments inventory` reports `0/<N> files with comments, 0 comment(s), 0 line(s)`).
+- `sha256-linux-x86_64` / `sha256-darwin-arm64`: Optional 64-hex lowercase SHA-256 digest overrides for supported `linux-x86_64` and `darwin-arm64` runners. When omitted, `action.yml` checks `scripts/release-checksums.txt` for an exact `(version, asset)` match and otherwise downloads and validates the single-line `no-comments-<target>.sha256` release sidecar before `chmod 0755`.
+- `base-ref` (default `origin/main`), `fetch-base-ref` (default `true`, fetches `origin/<branch>` when `base-ref` starts with `origin/` and is missing locally), `repo` (default `.`), `config`, `shard`, `jobs`, `bootstrap` (default `false`), and `require-zero` (default `false`; cannot be combined with `shard`, and asserts `no-comments inventory` reports `0/<N> files with comments, 0 comment(s), 0 line(s)` with optional `(<M> excluded)` suffix).
 
 ## Bootstrap Workflow (2-PR Lifecycle)
 
@@ -156,7 +156,7 @@ Supported inputs:
 
 ### Pinned Installer & Manual SHA-256 Verification
 
-[`scripts/install.sh`](scripts/install.sh) installs the latest release binary to `~/.local/bin/no-comments` with strict single-line `.sha256` sidecar validation before `chmod 0755`. To pin an explicit release tag, destination directory, or out-of-band 64-hex SHA-256 digest:
+[`scripts/install.sh`](scripts/install.sh) installs the latest release binary to `~/.local/bin/no-comments` (or `--bin-dir` / `NO_COMMENTS_BIN_DIR`, required if `HOME` is unset) with strict single-line `.sha256` sidecar validation before `chmod 0755`, refusing symlinks or non-regular targets and replacing the destination atomically. To pin an explicit release tag, destination directory, or out-of-band 64-hex SHA-256 digest via CLI flags (or `NO_COMMENTS_VERSION`, `NO_COMMENTS_BIN_DIR`, and `NO_COMMENTS_SHA256`, which flags override):
 
 ```sh
 ./scripts/install.sh --version vX.Y.Z --sha256 <64-hex-sha256> --bin-dir ~/.local/bin
