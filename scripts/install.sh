@@ -143,7 +143,7 @@ fi
 ASSET="no-comments-${TARGET}"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/no-comments-install.XXXXXX")"
+TMP_DIR="$(mktemp -d -- "${TMPDIR:-/tmp}/no-comments-install.XXXXXX")"
 TMP_DEST=""
 cleanup() {
   if [ -n "$TMP_DIR" ]; then
@@ -176,9 +176,9 @@ else
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$TMP_DIR" && printf '%s\n' "$SUM_LINE" | sha256sum -c - >/dev/null)
+  (cd -- "$TMP_DIR" && printf '%s\n' "$SUM_LINE" | sha256sum -c - >/dev/null)
 elif command -v shasum >/dev/null 2>&1; then
-  (cd "$TMP_DIR" && printf '%s\n' "$SUM_LINE" | shasum -a 256 -c - >/dev/null)
+  (cd -- "$TMP_DIR" && printf '%s\n' "$SUM_LINE" | shasum -a 256 -c - >/dev/null)
 else
   echo "error: neither sha256sum nor shasum is installed for SHA-256 verification" >&2
   exit 1
@@ -190,9 +190,9 @@ if [ -L "$DEST" ] || { [ -e "$DEST" ] && [ ! -f "$DEST" ]; }; then
   echo "error: refusing to overwrite non-regular destination ${DEST}" >&2
   exit 1
 fi
-TMP_DEST="$(mktemp "${BIN_DIR%/}/.no-comments.tmp.XXXXXX")"
+TMP_DEST="$(mktemp -- "${BIN_DIR%/}/.no-comments.tmp.XXXXXX")"
 cp -- "${TMP_DIR}/${ASSET}" "$TMP_DEST"
-chmod 0755 -- "$TMP_DEST"
+chmod -- 0755 "$TMP_DEST"
 mv -f -- "$TMP_DEST" "$DEST"
 TMP_DEST=""
 
