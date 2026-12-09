@@ -3,7 +3,7 @@ set -eu
 
 REPO="rbeauchamp/lean-no-comments"
 VERSION="${NO_COMMENTS_VERSION:-}"
-BIN_DIR="${NO_COMMENTS_BIN_DIR:-${HOME}/.local/bin}"
+BIN_DIR="${NO_COMMENTS_BIN_DIR:-}"
 PINNED_SHA256="${NO_COMMENTS_SHA256:-}"
 
 usage() {
@@ -78,6 +78,14 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ -z "$BIN_DIR" ]; then
+  if [ -z "${HOME:-}" ]; then
+    echo "error: HOME is unset; pass --bin-dir <dir> or set NO_COMMENTS_BIN_DIR" >&2
+    exit 1
+  fi
+  BIN_DIR="${HOME}/.local/bin"
+fi
+
 if ! command -v curl >/dev/null 2>&1; then
   echo "error: curl is required to download release binaries" >&2
   exit 1
@@ -138,12 +146,19 @@ BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/no-comments-install.XXXXXX")"
 TMP_DEST=""
 cleanup() {
-  rm -rf -- "$TMP_DIR"
+  if [ -n "$TMP_DIR" ]; then
+    rm -rf -- "$TMP_DIR"
+    TMP_DIR=""
+  fi
   if [ -n "$TMP_DEST" ]; then
     rm -f -- "$TMP_DEST"
+    TMP_DEST=""
   fi
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --retry 2 --retry-delay 2 \
   -o "${TMP_DIR}/${ASSET}" "${BASE_URL}/${ASSET}"
@@ -169,15 +184,20 @@ else
   exit 1
 fi
 
-mkdir -p "$BIN_DIR"
-TMP_DEST="${BIN_DIR}/.no-comments.tmp.$$"
-cp "${TMP_DIR}/${ASSET}" "$TMP_DEST"
-chmod 0755 "$TMP_DEST"
-mv -f "$TMP_DEST" "${BIN_DIR}/no-comments"
+mkdir -p -- "$BIN_DIR"
+DEST="${BIN_DIR%/}/no-comments"
+if [ -L "$DEST" ] || { [ -e "$DEST" ] && [ ! -f "$DEST" ]; }; then
+  echo "error: refusing to overwrite non-regular destination ${DEST}" >&2
+  exit 1
+fi
+TMP_DEST="$(mktemp "${BIN_DIR%/}/.no-comments.tmp.XXXXXX")"
+cp -- "${TMP_DIR}/${ASSET}" "$TMP_DEST"
+chmod 0755 -- "$TMP_DEST"
+mv -f -- "$TMP_DEST" "$DEST"
 TMP_DEST=""
 
-VER_OUT="$("${BIN_DIR}/no-comments" --version)"
-echo "installed ${VER_OUT} -> ${BIN_DIR}/no-comments"
+VER_OUT="$("$DEST" --version)"
+echo "installed ${VER_OUT} -> ${DEST}"
 
 case ":${PATH}:" in
   *":${BIN_DIR}:"*)

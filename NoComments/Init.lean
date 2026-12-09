@@ -138,17 +138,22 @@ def checkWriteTarget (label : String) (path : System.FilePath) (force : Bool) : 
   | .error err =>
     throw <| IO.userError s!"cannot inspect {label} {path}: {err}"
   | .ok m =>
-    unless force do
-      throw <| IO.userError s!"{label} already exists: {path} (pass --force to overwrite)"
     unless m.type == .file do
       throw <| IO.userError s!"refusing to overwrite non-regular {label}: {path}"
+    unless force do
+      throw <| IO.userError s!"{label} already exists: {path} (pass --force to overwrite)"
 
-def checkSafeRepoRelParents (label : String) (repoRoot : System.FilePath) (relFile : String) :
+private def appendPathSeg (base : System.FilePath) (seg : String) : System.FilePath :=
+  if base.toString == "/" then
+    System.FilePath.mk ("/" ++ seg)
+  else
+    base / System.FilePath.mk seg
+
+private def checkSafeParentSegs (label : String) (base : System.FilePath) (segs : List String) :
     IO Unit := do
-  let segs := (relFile.splitOn "/").dropLast
-  let mut cur := repoRoot
+  let mut cur := base
   for seg in segs do
-    cur := cur / seg
+    cur := appendPathSeg cur seg
     match ← cur.symlinkMetadata.toBaseIO with
     | .error (.noFileOrDirectory ..) =>
       break
@@ -158,6 +163,70 @@ def checkSafeRepoRelParents (label : String) (repoRoot : System.FilePath) (relFi
       unless m.type == .dir do
         throw <| IO.userError
           s!"refusing to write {label} through symlink or non-directory: {cur}"
+
+def checkSafeRepoRelParents (label : String) (repoRoot : System.FilePath) (relFile : String) :
+    IO Unit :=
+  checkSafeParentSegs label repoRoot ((relFile.splitOn "/").dropLast)
+
+private def cleanAbsoluteComponents (label raw : String) : Except String (List String) := do
+  if raw == "" then
+    throw s!"{label} must not be empty"
+  if Config.hasControlOrSlashIssue raw || !raw.startsWith "/" || raw.endsWith "/" then
+    throw s!"{label} '{raw}' must be a clean absolute file path"
+  let mut clean : Array String := #[]
+  for seg in (raw.drop 1).toString.splitOn "/" do
+    if seg == "" || seg == "." then
+      pure ()
+    else if seg == ".." then
+      throw s!"{label} '{raw}' contains invalid path segment '..'"
+    else
+      clean := clean.push seg
+  if clean.isEmpty then
+    throw s!"{label} '{raw}' must name a file"
+  return clean.toList
+
+private def joinSegs (base : System.FilePath) (segs : List String) : System.FilePath :=
+  segs.foldl appendPathSeg base
+
+private def joinFromRoot (segs : List String) : System.FilePath :=
+  joinSegs (System.FilePath.mk "/") segs
+
+def resolveInitConfigPath (repoRoot : System.FilePath) (configOpt : Option String) :
+    IO System.FilePath := do
+  match configOpt with
+  | none =>
+    return repoRoot / ".no-comments.json"
+  | some raw =>
+    if (System.FilePath.mk raw).isAbsolute then
+      let segs ← match cleanAbsoluteComponents "config path" raw with
+        | .ok s => pure s
+        | .error e => throw <| IO.userError e
+      checkSafeParentSegs "config file" (System.FilePath.mk "/") segs.dropLast
+      return joinFromRoot segs
+    else
+      let rel ← match Config.normalizeRelFile "config path" raw with
+        | .ok r => pure r
+        | .error e => throw <| IO.userError e
+      checkSafeRepoRelParents "config file" repoRoot rel
+      return repoRoot / rel
+
+private def canonicalTargetAux : List String → List String → IO System.FilePath
+  | [], tail => do
+    let realRoot ← IO.FS.realPath (System.FilePath.mk "/")
+    return joinSegs realRoot tail
+  | last :: rest, tail => do
+    let cur := joinFromRoot (last :: rest).reverse
+    if ← cur.pathExists then
+      let realCur ← IO.FS.realPath cur
+      return joinSegs realCur tail
+    else
+      canonicalTargetAux rest (last :: tail)
+
+def canonicalTargetPath (path : System.FilePath) : IO System.FilePath := do
+  let segs ← match cleanAbsoluteComponents "target path" path.toString with
+    | .ok s => pure s
+    | .error e => throw <| IO.userError e
+  canonicalTargetAux segs.reverse []
 
 def writeFileStrict (path : System.FilePath) (content : String) : IO Unit := do
   if let some parent := path.parent then

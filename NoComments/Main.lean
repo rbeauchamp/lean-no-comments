@@ -453,16 +453,19 @@ private def runUserCli (rawArgs : List String) : IO Unit := do
   let jobs := opts.jobs?.getD defaultJobs
   match mode with
   | .init ratchetOpt force baseRef? =>
+    let initConfigPath ← Init.resolveInitConfigPath repoRoot opts.config?
     let rawRatchet := ratchetOpt.getD "comment-ratchet.json"
     let ratchetRel ← match Config.normalizeRelFile "config.ratchet" rawRatchet with
       | .ok r => pure r
       | .error e => throw <| IO.userError e
     let ratchetPath := repoRoot / ratchetRel
-    if configPath.normalize == ratchetPath.normalize then
-      throw <| IO.userError s!"config path and ratchet path must differ: {configPath}"
-    Init.checkWriteTarget "config file" configPath force
     Init.checkSafeRepoRelParents "ratchet file" repoRoot ratchetRel
+    Init.checkWriteTarget "config file" initConfigPath force
     Init.checkWriteTarget "ratchet file" ratchetPath force
+    let canonConfig ← Init.canonicalTargetPath initConfigPath
+    let canonRatchet ← Init.canonicalTargetPath ratchetPath
+    if canonConfig == canonRatchet then
+      throw <| IO.userError s!"config path and ratchet path must differ: {initConfigPath}"
     let workspaceDirs ← Init.discoverWorkspaceDirs repoRoot
     let (cfg, cfgText) ← match Init.buildInitConfig workspaceDirs ratchetRel with
       | .ok res => pure res
@@ -486,11 +489,11 @@ private def runUserCli (rawArgs : List String) : IO Unit := do
       match RatchetCore.validateCheck analyses checkedFiles excludedFiles generatedRatchet baseRatchet? none with
       | .error e => throw <| IO.userError e
       | .ok () => pure ()
-      Init.writeFileStrict configPath cfgText
+      Init.writeFileStrict initConfigPath cfgText
       Init.writeFileStrict ratchetPath (ratchetJson ++ "\n")
-      let loadedCfg ← ConfigIO.loadConfig configPath
+      let loadedCfg ← ConfigIO.loadConfig initConfigPath
       if loadedCfg != cfg then
-        throw <| IO.userError s!"reloaded config {configPath} did not match initialized config"
+        throw <| IO.userError s!"reloaded config {initConfigPath} did not match initialized config"
       let loadedRatchet ← Ratchet.loadCurrentRatchet repoRoot loadedCfg.ratchet
       match RatchetCore.validateCheck analyses checkedFiles excludedFiles loadedRatchet baseRatchet? none with
       | .error e => throw <| IO.userError e
@@ -500,7 +503,7 @@ private def runUserCli (rawArgs : List String) : IO Unit := do
         let shortSha := if baseSha.length > 12 then (baseSha.take 12).toString else baseSha
         let bootstrapNote := if usedBootstrap then s!" [bootstrap: no base ratchet at {shortSha}]" else ""
         let exclNote := if !excludedFiles.isEmpty then s!" ({excludedFiles.size} excluded)" else ""
-        IO.println s!"wrote {configPath} ({cfg.workspaces.size} workspace(s))"
+        IO.println s!"wrote {initConfigPath} ({cfg.workspaces.size} workspace(s))"
         IO.println s!"wrote {ratchetPath} ({totalComments} comment(s), {totalLines} line(s))"
         IO.println s!"ok: {analyses.size} file(s) checked{exclNote}, {totalComments} comment(s), {totalLines} line(s), merge-base {shortSha}{bootstrapNote}"
     finally
