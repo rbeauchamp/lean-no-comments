@@ -2,6 +2,7 @@ import Std.Sync.Mutex
 import NoComments.Core
 import NoComments.Config
 import NoComments.ConfigIO
+import NoComments.Init
 import NoComments.LakeEnv
 import NoComments.RatchetCore
 import NoComments.Ratchet
@@ -17,6 +18,7 @@ private inductive CheckTarget where
   | shard (spec : RatchetCore.ShardSpec)
 
 private inductive CommandMode where
+  | init (ratchet? : Option String) (force : Bool) (baseRef? : Option String)
   | inventory (file? : Option String) (asJson : Bool)
   | check (target : CheckTarget) (baseRef? : Option String)
 
@@ -31,6 +33,7 @@ private structure CliOptions where
 private def usageText : String :=
   String.intercalate "\n" [
     "Usage:",
+    "  no-comments init [--ratchet <path>] [--force] [--base-ref <ref>] [--repo <dir>] [--config <path>] [--jobs <n>]",
     "  no-comments inventory [<file>] [--file <file>] [--json] [--repo <dir>] [--config <path>] [--jobs <n>]",
     "  no-comments check [--file <file>] [--base-ref <ref>] [--bootstrap] [--repo <dir>] [--config <path>] [--jobs <n>]",
     "  no-comments check --shard <s/K> [--base-ref <ref>] [--repo <dir>] [--config <path>] [--jobs <n>]",
@@ -54,6 +57,8 @@ private def applyFileFlag (st : CliOptions) (flag rawFile : String) : Except Str
     throw s!"duplicate target file '{rawFile}'"
   | some (.check (.shard _) _) =>
     throw "--file cannot be combined with --shard"
+  | some (.init ..) =>
+    throw "--file is supported only with `inventory` or `check`"
   | none =>
     throw "--file must follow subcommand (`inventory` or `check`)"
 
@@ -78,7 +83,7 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
     if st.showHelp || st.showVersion then
       return st
     else if st.mode?.isNone then
-      throw "missing subcommand (`inventory` or `check`); run with --help"
+      throw "missing subcommand (`init`, `inventory`, or `check`); run with --help"
     else
       return st
   | "--help" :: rest | "-h" :: rest =>
@@ -107,8 +112,28 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
   | ["--file"] =>
     match st.mode? with
     | none => throw "--file must follow subcommand (`inventory` or `check`)"
+    | some (.init ..) => throw "--file is supported only with `inventory` or `check`"
     | some (.check (.shard _) _) => throw "--file cannot be combined with --shard"
     | some _ => throw "missing path after --file"
+  | "--ratchet" :: path :: rest =>
+    match st.mode? with
+    | some (.init none force baseRef?) =>
+      parseArgs rest { st with mode? := some (.init (some (← requireArgValue "--ratchet" path)) force baseRef?) }
+    | some (.init (some _) _ _) =>
+      throw "duplicate --ratchet"
+    | _ =>
+      throw "--ratchet is supported only with `init`"
+  | ["--ratchet"] =>
+    match st.mode? with
+    | some (.init (some _) _ _) => throw "duplicate --ratchet"
+    | some (.init none _ _) => throw "missing path after --ratchet"
+    | _ => throw "--ratchet is supported only with `init`"
+  | "--force" :: rest =>
+    match st.mode? with
+    | some (.init ratchet? _ baseRef?) =>
+      parseArgs rest { st with mode? := some (.init ratchet? true baseRef?) }
+    | _ =>
+      throw "--force is supported only with `init`"
   | "--shard" :: raw :: rest =>
     parseArgs rest (← applyShardFlag st raw)
   | ["--shard"] =>
@@ -122,7 +147,7 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
     match st.mode? with
     | some (.inventory file? _) =>
       parseArgs rest { st with mode? := some (.inventory file? true) }
-    | some (.check ..) =>
+    | some (.check ..) | some (.init ..) =>
       throw "--json is supported only with `inventory`"
     | none =>
       throw "--json must follow `inventory`"
@@ -132,10 +157,14 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
       parseArgs rest { st with mode? := some (.check target (some (← requireArgValue "--base-ref" ref))) }
     | some (.check _ (some _)) =>
       throw "duplicate --base-ref"
+    | some (.init ratchet? force none) =>
+      parseArgs rest { st with mode? := some (.init ratchet? force (some (← requireArgValue "--base-ref" ref))) }
+    | some (.init _ _ (some _)) =>
+      throw "duplicate --base-ref"
     | _ =>
-      throw "--base-ref is supported only with `check` and requires a ref"
+      throw "--base-ref is supported only with `check` or `init` and requires a ref"
   | ["--base-ref"] =>
-    throw "--base-ref is supported only with `check` and requires a ref"
+    throw "--base-ref is supported only with `check` or `init` and requires a ref"
   | "--bootstrap" :: rest =>
     match st.mode? with
     | some (.check (.full _) baseRef?) =>
@@ -161,6 +190,15 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
       parseArgs rest (← applyFileFlag st "--file=" (arg.drop 7).toString)
     else if arg.startsWith "--shard=" then
       parseArgs rest (← applyShardFlag st (arg.drop 8).toString)
+    else if arg.startsWith "--ratchet=" then
+      let path ← requireArgValue "--ratchet=" (arg.drop 10).toString
+      match st.mode? with
+      | some (.init none force baseRef?) =>
+        parseArgs rest { st with mode? := some (.init (some path) force baseRef?) }
+      | some (.init (some _) _ _) =>
+        throw "duplicate --ratchet"
+      | _ =>
+        throw "--ratchet is supported only with `init`"
     else if arg.startsWith "--base-ref=" then
       let ref ← requireArgValue "--base-ref=" (arg.drop 11).toString
       match st.mode? with
@@ -168,8 +206,14 @@ private def parseArgs (args : List String) (st : CliOptions := {}) :
         parseArgs rest { st with mode? := some (.check target (some ref)) }
       | some (.check _ (some _)) =>
         throw "duplicate --base-ref"
+      | some (.init ratchet? force none) =>
+        parseArgs rest { st with mode? := some (.init ratchet? force (some ref)) }
+      | some (.init _ _ (some _)) =>
+        throw "duplicate --base-ref"
       | _ =>
-        throw "--base-ref is supported only with `check`"
+        throw "--base-ref is supported only with `check` or `init`"
+    else if arg == "init" && st.mode?.isNone then
+      parseArgs rest { st with mode? := some (.init none false none) }
     else if arg == "inventory" && st.mode?.isNone then
       parseArgs rest { st with mode? := some (.inventory none false) }
     else if arg == "check" && st.mode?.isNone then
@@ -406,16 +450,70 @@ private def runUserCli (rawArgs : List String) : IO Unit := do
       let fp := System.FilePath.mk p
       if fp.isAbsolute then fp else repoRoot / fp
     | none => repoRoot / ".no-comments.json"
-  let cfg ← ConfigIO.loadConfig configPath
-  let tracked ← ConfigIO.listTrackedLeanFiles repoRoot
-  let classified ← match Config.classifyTrackedFiles cfg tracked with
-    | .ok c => pure c
-    | .error e => throw <| IO.userError s!"repository coverage check failed: {e}"
   let jobs := opts.jobs?.getD defaultJobs
-  let stageDir ← IO.FS.createTempDir
-  try
-    match mode with
-    | .inventory file? asJson =>
+  match mode with
+  | .init ratchetOpt force baseRef? =>
+    let rawRatchet := ratchetOpt.getD "comment-ratchet.json"
+    let ratchetRel ← match Config.normalizeRelFile "config.ratchet" rawRatchet with
+      | .ok r => pure r
+      | .error e => throw <| IO.userError e
+    let ratchetPath := repoRoot / ratchetRel
+    if configPath.normalize == ratchetPath.normalize then
+      throw <| IO.userError s!"config path and ratchet path must differ: {configPath}"
+    Init.checkWriteTarget "config file" configPath force
+    Init.checkSafeRepoRelParents "ratchet file" repoRoot ratchetRel
+    Init.checkWriteTarget "ratchet file" ratchetPath force
+    let workspaceDirs ← Init.discoverWorkspaceDirs repoRoot
+    let (cfg, cfgText) ← match Init.buildInitConfig workspaceDirs ratchetRel with
+      | .ok res => pure res
+      | .error e => throw <| IO.userError e
+    let tracked ← ConfigIO.listTrackedLeanFiles repoRoot
+    let classified ← match Config.classifyTrackedFiles cfg tracked with
+      | .ok c => pure c
+      | .error e => throw <| IO.userError s!"repository coverage check failed: {e}"
+    let (baseSha, baseRatchet?) ←
+      Ratchet.resolveBaseRatchet repoRoot cfg.ratchet baseRef? true
+    let usedBootstrap := baseRatchet?.isNone
+    let stageDir ← IO.FS.createTempDir
+    try
+      let (targets, checkedFiles, excludedFiles) ←
+        groupAndPrepareTargets selfExe repoRoot cfg classified .all stageDir jobs
+      let analyses ← Worker.runWorkerPool selfExe stageDir targets jobs
+      let ratchetJson := formatRatchetJson analyses
+      let generatedRatchet ← match Lean.Json.parse ratchetJson >>= RatchetCore.parseRatchetJson with
+        | .ok m => pure m
+        | .error e => throw <| IO.userError s!"generated ratchet JSON failed validation: {e}"
+      match RatchetCore.validateCheck analyses checkedFiles excludedFiles generatedRatchet baseRatchet? none with
+      | .error e => throw <| IO.userError e
+      | .ok () => pure ()
+      Init.writeFileStrict configPath cfgText
+      Init.writeFileStrict ratchetPath (ratchetJson ++ "\n")
+      let loadedCfg ← ConfigIO.loadConfig configPath
+      if loadedCfg != cfg then
+        throw <| IO.userError s!"reloaded config {configPath} did not match initialized config"
+      let loadedRatchet ← Ratchet.loadCurrentRatchet repoRoot loadedCfg.ratchet
+      match RatchetCore.validateCheck analyses checkedFiles excludedFiles loadedRatchet baseRatchet? none with
+      | .error e => throw <| IO.userError e
+      | .ok () =>
+        let totalComments := analyses.foldl (fun acc a => acc + a.comments.size) 0
+        let totalLines := analyses.foldl (fun acc a => acc + a.lines) 0
+        let shortSha := if baseSha.length > 12 then (baseSha.take 12).toString else baseSha
+        let bootstrapNote := if usedBootstrap then s!" [bootstrap: no base ratchet at {shortSha}]" else ""
+        let exclNote := if !excludedFiles.isEmpty then s!" ({excludedFiles.size} excluded)" else ""
+        IO.println s!"wrote {configPath} ({cfg.workspaces.size} workspace(s))"
+        IO.println s!"wrote {ratchetPath} ({totalComments} comment(s), {totalLines} line(s))"
+        IO.println s!"ok: {analyses.size} file(s) checked{exclNote}, {totalComments} comment(s), {totalLines} line(s), merge-base {shortSha}{bootstrapNote}"
+    finally
+      if (← stageDir.pathExists) then
+        IO.FS.removeDirAll stageDir
+  | .inventory file? asJson =>
+    let cfg ← ConfigIO.loadConfig configPath
+    let tracked ← ConfigIO.listTrackedLeanFiles repoRoot
+    let classified ← match Config.classifyTrackedFiles cfg tracked with
+      | .ok c => pure c
+      | .error e => throw <| IO.userError s!"repository coverage check failed: {e}"
+    let stageDir ← IO.FS.createTempDir
+    try
       let targetRel? ← file?.mapM (ConfigIO.resolveTargetFile repoRoot)
       let selection := match targetRel? with
         | some rel => TargetSelection.singleFile rel
@@ -427,7 +525,17 @@ private def runUserCli (rawArgs : List String) : IO Unit := do
         IO.println (formatRatchetJson analyses)
       else
         printHumanInventory analyses checkedFiles.size excludedFiles.size targetRel?
-    | .check target baseRef? =>
+    finally
+      if (← stageDir.pathExists) then
+        IO.FS.removeDirAll stageDir
+  | .check target baseRef? =>
+    let cfg ← ConfigIO.loadConfig configPath
+    let tracked ← ConfigIO.listTrackedLeanFiles repoRoot
+    let classified ← match Config.classifyTrackedFiles cfg tracked with
+      | .ok c => pure c
+      | .error e => throw <| IO.userError s!"repository coverage check failed: {e}"
+    let stageDir ← IO.FS.createTempDir
+    try
       match target with
       | .full bootstrap =>
         let currentRatchet ← Ratchet.loadCurrentRatchet repoRoot cfg.ratchet
@@ -479,9 +587,9 @@ private def runUserCli (rawArgs : List String) : IO Unit := do
           let totalLines := analyses.foldl (fun acc a => acc + a.lines) 0
           let shortSha := if baseSha.length > 12 then (baseSha.take 12).toString else baseSha
           IO.println s!"ok: shard {spec.index}/{spec.count}: {analyses.size}/{checkedFiles.size} file(s) checked ({excludedFiles.size} excluded), {totalComments} comment(s), {totalLines} line(s), merge-base {shortSha}"
-  finally
-    if (← stageDir.pathExists) then
-      IO.FS.removeDirAll stageDir
+    finally
+      if (← stageDir.pathExists) then
+        IO.FS.removeDirAll stageDir
 
 def main (args : List String) : IO UInt32 := do
   try

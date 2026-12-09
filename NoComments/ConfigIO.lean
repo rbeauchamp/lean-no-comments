@@ -7,7 +7,8 @@ open NoComments
 def loadConfig (configPath : System.FilePath) : IO Config.RepoConfig := do
   let exists_ ← configPath.pathExists
   unless exists_ do
-    throw <| IO.userError s!"config file not found: {configPath}"
+    throw <| IO.userError
+      s!"config file not found: {configPath} (run `no-comments init` to create .no-comments.json and your initial ratchet)"
   let content ← IO.FS.readFile configPath
   match Lean.Json.parse content >>= Config.parseConfigJson with
   | .ok cfg => return cfg
