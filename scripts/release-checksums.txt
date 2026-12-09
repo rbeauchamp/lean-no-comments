@@ -1,0 +1,2 @@
+v0.5.0 no-comments-linux-x86_64 25997584fac09d29dfc7c7cd693a31df72cea6d7ebb000dafc60ad04b7b9ca18
+v0.5.0 no-comments-darwin-arm64 9ed77cb8c9d4eed400f7b48bb5dba95b2b12a1230e54701ca23a4dcc86d1ba96

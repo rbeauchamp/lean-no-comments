@@ -1,0 +1,230 @@
+name: 'lean-no-comments'
+description: 'Enforce a parser-accurate, formally verified downward comment ratchet in Lean 4 repositories.'
+
+inputs:
+  version:
+    description: 'Release tag to install (e.g. v0.5.0). Defaults to the tag matching this action revision.'
+    required: false
+    default: ''
+  sha256-linux-x86_64:
+    description: 'Optional 64-hex lowercase SHA-256 digest pin for no-comments-linux-x86_64.'
+    required: false
+    default: ''
+  sha256-darwin-arm64:
+    description: 'Optional 64-hex lowercase SHA-256 digest pin for no-comments-darwin-arm64.'
+    required: false
+    default: ''
+  base-ref:
+    description: 'Base Git ref for merge-base monotonicity comparison.'
+    required: false
+    default: 'origin/main'
+  repo:
+    description: 'Git repository root to check.'
+    required: false
+    default: '.'
+  config:
+    description: 'Optional explicit path to .no-comments.json.'
+    required: false
+    default: ''
+  shard:
+    description: 'Optional deterministic shard specification (<s/K>).'
+    required: false
+    default: ''
+  jobs:
+    description: 'Optional concurrent worker count.'
+    required: false
+    default: ''
+  bootstrap:
+    description: 'Set to true only on an initial adoption PR before the ratchet exists at merge-base.'
+    required: false
+    default: 'false'
+  require-zero:
+    description: 'When true, also require `no-comments inventory` to report 0 comment(s), 0 line(s).'
+    required: false
+    default: 'false'
+  fetch-base-ref:
+    description: 'When true and base-ref starts with origin/, fetch that ref if not locally available.'
+    required: false
+    default: 'true'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Verify and run lean-no-comments
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SHA256_LINUX_X86_64: ${{ inputs.sha256-linux-x86_64 }}
+        INPUT_SHA256_DARWIN_ARM64: ${{ inputs.sha256-darwin-arm64 }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_SHARD: ${{ inputs.shard }}
+        INPUT_JOBS: ${{ inputs.jobs }}
+        INPUT_BOOTSTRAP: ${{ inputs.bootstrap }}
+        INPUT_REQUIRE_ZERO: ${{ inputs.require-zero }}
+        INPUT_FETCH_BASE_REF: ${{ inputs.fetch-base-ref }}
+      run: |
+        set -euo pipefail
+
+        for flag_name in INPUT_BOOTSTRAP INPUT_REQUIRE_ZERO INPUT_FETCH_BASE_REF; do
+          val="${!flag_name}"
+          if [ "$val" != "true" ] && [ "$val" != "false" ]; then
+            echo "error: ${flag_name} must be 'true' or 'false', got '${val}'" >&2
+            exit 1
+          fi
+        done
+
+        if [ -n "$INPUT_SHARD" ] && [ "$INPUT_REQUIRE_ZERO" = "true" ]; then
+          echo "error: require-zero cannot be combined with shard (run require-zero on an unsharded check)" >&2
+          exit 1
+        fi
+
+        VERSION="$INPUT_VERSION"
+        if [ -z "$VERSION" ]; then
+          MAIN_LEAN="${ACTION_PATH}/NoComments/Main.lean"
+          if [ ! -f "$MAIN_LEAN" ]; then
+            echo "error: missing ${MAIN_LEAN} to derive default version; pass input 'version'" >&2
+            exit 1
+          fi
+          RAW_VER="$(LC_ALL=C awk '
+            /^private def toolVersion : String := "[^"\\]+"$/ {
+              count++
+              v = $0
+              sub(/^private def toolVersion : String := "/, "", v)
+              sub(/"$/, "", v)
+            }
+            END {
+              if (count != 1) exit 1
+              print v
+            }
+          ' "$MAIN_LEAN")"
+          VERSION="v${RAW_VER}"
+        fi
+
+        if ! printf '%s\n' "$VERSION" | LC_ALL=C awk '
+          NR == 1 && $0 ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ { ok = 1; next }
+          { ok = 0 }
+          END { exit (NR == 1 && ok ? 0 : 1) }
+        '; then
+          echo "error: invalid release tag '${VERSION}' (expected canonical SemVer tag vX.Y.Z)" >&2
+          exit 1
+        fi
+
+        OS="$(uname -s)"
+        ARCH="$(uname -m)"
+        case "${OS}:${ARCH}" in
+          Linux:x86_64)
+            TARGET="linux-x86_64"
+            EXPECTED_SHA="$INPUT_SHA256_LINUX_X86_64"
+            ;;
+          Darwin:arm64)
+            TARGET="darwin-arm64"
+            EXPECTED_SHA="$INPUT_SHA256_DARWIN_ARM64"
+            ;;
+          *)
+            echo "error: unsupported runner platform ${OS}/${ARCH}" >&2
+            exit 1
+            ;;
+        esac
+
+        ASSET="no-comments-${TARGET}"
+        CHECKSUMS_FILE="${ACTION_PATH}/scripts/release-checksums.txt"
+        if [ -z "$EXPECTED_SHA" ] && [ -f "$CHECKSUMS_FILE" ]; then
+          EXPECTED_SHA="$(LC_ALL=C awk -v ver="$VERSION" -v asset="$ASSET" '
+            NF == 3 && $1 == ver && $2 == asset { count++; sha = $3 }
+            END { if (count > 1) exit 2; if (count == 1) print sha }
+          ' "$CHECKSUMS_FILE")"
+        fi
+
+        if [ -n "$EXPECTED_SHA" ]; then
+          if ! printf '%s\n' "$EXPECTED_SHA" | LC_ALL=C awk '
+            NR == 1 && length($0) == 64 && $0 ~ /^[0-9a-f]+$/ { ok = 1; next }
+            { ok = 0 }
+            END { exit (NR == 1 && ok ? 0 : 1) }
+          '; then
+            echo "error: invalid SHA-256 digest '${EXPECTED_SHA}' for ${ASSET}" >&2
+            exit 1
+          fi
+        fi
+
+        TMP_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/lean-no-comments.XXXXXX")"
+        cleanup() {
+          if [ -n "$TMP_DIR" ]; then
+            rm -rf -- "$TMP_DIR"
+            TMP_DIR=""
+          fi
+        }
+        trap cleanup EXIT
+        trap 'cleanup; exit 129' HUP
+        trap 'cleanup; exit 130' INT
+        trap 'cleanup; exit 143' TERM
+
+        BASE_URL="https://github.com/rbeauchamp/lean-no-comments/releases/download/${VERSION}"
+        curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --retry 2 --retry-delay 2 \
+          -o "${TMP_DIR}/${ASSET}" "${BASE_URL}/${ASSET}"
+
+        if [ -n "$EXPECTED_SHA" ]; then
+          SUM_LINE="${EXPECTED_SHA}  ${ASSET}"
+        else
+          curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --retry 2 --retry-delay 2 \
+            -o "${TMP_DIR}/${ASSET}.sha256" "${BASE_URL}/${ASSET}.sha256"
+          SUM_LINE="$(LC_ALL=C awk -v f="$ASSET" '
+            NR == 1 && length($0) == 66 + length(f) && substr($0, 65) == "  " f && substr($0, 1, 64) ~ /^[0-9a-f]+$/ { line = $0; next }
+            { bad = 1 }
+            END { if (NR != 1 || bad) exit 1; print line }
+          ' "${TMP_DIR}/${ASSET}.sha256")"
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          (cd "$TMP_DIR" && printf '%s\n' "$SUM_LINE" | sha256sum --check --strict -)
+        elif command -v shasum >/dev/null 2>&1; then
+          (cd "$TMP_DIR" && printf '%s\n' "$SUM_LINE" | shasum -a 256 -c -)
+        else
+          echo "error: neither sha256sum nor shasum is installed for SHA-256 verification" >&2
+          exit 1
+        fi
+
+        BIN="${TMP_DIR}/${ASSET}"
+        chmod 0755 "$BIN"
+        "$BIN" --version
+
+        if [ "$INPUT_FETCH_BASE_REF" = "true" ] && [[ "$INPUT_BASE_REF" == origin/* ]]; then
+          BASE_BRANCH="${INPUT_BASE_REF#origin/}"
+          if [ -n "$BASE_BRANCH" ] && ! git -C "$INPUT_REPO" rev-parse --verify --quiet "${INPUT_BASE_REF}^{commit}" >/dev/null; then
+            git -C "$INPUT_REPO" fetch --no-tags origin -- "${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}"
+          fi
+        fi
+
+        CHECK_ARGS=(check --repo "$INPUT_REPO")
+        if [ -n "$INPUT_CONFIG" ]; then
+          CHECK_ARGS+=(--config "$INPUT_CONFIG")
+        fi
+        if [ -n "$INPUT_BASE_REF" ]; then
+          CHECK_ARGS+=(--base-ref "$INPUT_BASE_REF")
+        fi
+        if [ -n "$INPUT_SHARD" ]; then
+          CHECK_ARGS+=(--shard "$INPUT_SHARD")
+        fi
+        if [ -n "$INPUT_JOBS" ]; then
+          CHECK_ARGS+=(--jobs "$INPUT_JOBS")
+        fi
+        if [ "$INPUT_BOOTSTRAP" = "true" ]; then
+          CHECK_ARGS+=(--bootstrap)
+        fi
+        "$BIN" "${CHECK_ARGS[@]}"
+
+        if [ "$INPUT_REQUIRE_ZERO" = "true" ]; then
+          INV_ARGS=(inventory --repo "$INPUT_REPO")
+          if [ -n "$INPUT_CONFIG" ]; then
+            INV_ARGS+=(--config "$INPUT_CONFIG")
+          fi
+          if [ -n "$INPUT_JOBS" ]; then
+            INV_ARGS+=(--jobs "$INPUT_JOBS")
+          fi
+          INV_OUT="$("$BIN" "${INV_ARGS[@]}")"
+          echo "$INV_OUT"
+          INV_SUMMARY="$(printf '%s\n' "$INV_OUT" | tail -n 1)"
+          grep -Eq '^0/[0-9]+ files with comments, 0 comment\(s\), 0 line\(s\)( \([0-9]+ excluded\))?$' <<< "$INV_SUMMARY"
+        fi

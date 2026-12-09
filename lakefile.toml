@@ -24,7 +24,7 @@ roots = ["NoComments.Core", "NoComments.Config", "NoComments.RatchetCore"]
 
 [[lean_lib]]
 name = "NoCommentsCLI"
-roots = ["NoComments.ConfigIO", "NoComments.Ratchet", "NoComments.Runner", "NoComments.LakeEnv", "NoComments.Worker", "NoComments.TestListing"]
+roots = ["NoComments.ConfigIO", "NoComments.Init", "NoComments.Ratchet", "NoComments.Runner", "NoComments.LakeEnv", "NoComments.Worker", "NoComments.TestListing"]
 
 [[lean_exe]]
 name = "no-comments"

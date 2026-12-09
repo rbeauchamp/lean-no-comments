@@ -1,206 +1,51 @@
 # lean-no-comments
 
-Adopt a zero-comment standard in Lean 4 (`leanprover/lean4:v4.36.0`) without breaking your existing repository.
+[![CI](https://github.com/rbeauchamp/lean-no-comments/actions/workflows/ci.yml/badge.svg)](https://github.com/rbeauchamp/lean-no-comments/actions/workflows/ci.yml) [![Latest Release](https://img.shields.io/github/v/release/rbeauchamp/lean-no-comments)](https://github.com/rbeauchamp/lean-no-comments/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Lean 4](https://img.shields.io/badge/Lean-4-0f172a)](lean-toolchain)
 
-Comments in Lean 4 files easily rot as types and proofs evolve, yet naive `grep` checks trip over `--` inside strings and literals—and an instant hard ban blocks existing repositories from adopting it. `lean-no-comments` lets you start on day one:
+A comment checker for Lean 4 repositories that stops stale, redundant, and excuse comments from piling up while letting existing projects adopt a zero-comment standard on day one. Install the binary in one command, initialize your baseline in one step, and block new comments automatically while draining older ones at your own pace.
 
-- **Parser-accurate:** Uses Lean's real parser to detect every comment form (`--`, `/- ... -/`, `/-- ... -/`, and `/-! ... -/`) while ignoring strings and literals.
-- **Adopt incrementally with a downward ratchet:** Locks your current comment baseline on day one, blocks any PR that adds new comments or weakens the baseline, and lets you drain legacy comments toward zero at your own pace.
-- **Fast and formally backed:** Runs in parallel across single- or multi-workspace Lean 4 repositories in CI, with its core scanning and ratchet decision logic formally proved in Lean 4 (see [Quick Start](#quick-start--cli-overview) and [Trusted Computing Base](#trusted-computing-base-tcb) below).
+## Overview
 
-<figure>
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/comment-ratchet-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/comment-ratchet-light.svg">
-    <img alt="How lean-no-comments helps Lean 4 repositories adopt a zero-comment policy incrementally: a downward-only comment ratchet drains legacy comments from a day-1 baseline to zero while blocking new comments in CI, backed by Lean's real parser (ignoring strings and literals), incremental day-1 adoption, and a formally proved decision core." src="docs/assets/comment-ratchet-light.svg" width="680" height="520">
-  </picture>
-</p>
-<figcaption>
+Comments in formal codebases often repeat what types and proofs already say, excuse weak designs, or drift out of date as code evolves. Simple text searches trip over comment markers inside strings, while an instant full ban blocks existing repositories from getting started. This tool parses every tracked source file with Lean's real parser and enforces a downward-only comment ratchet backed by a formally proved decision core (see the [full specification](SPEC.md) for details):
 
-*How the downward-only comment ratchet lets existing Lean 4 repositories adopt a zero-comment policy on day one and drain safely to zero without a big-bang rewrite (see [Quick Start](#quick-start--cli-overview) and [Trusted Computing Base](#trusted-computing-base-tcb) below).*
+- **Parser-accurate:** Detects all four Lean comment forms while ignoring strings and literals.
+- **Adopt on day one:** Locks your current comment baseline immediately, blocks any pull request that adds comments or weakens the baseline, and lets you remove older comments incrementally.
+- **Fast and formally backed:** Runs in parallel across single- or multi-workspace repositories during automated checks, with its scanning, configuration, and ratchet rules proved inside Lean itself.
 
-</figcaption>
-</figure>
+## Quick Install
 
-## Quick Start & CLI Overview
+Install the SHA-256-verified prebuilt binary (`linux-x86_64` or `darwin-arm64`) with one command (see [SPEC.md](SPEC.md#installation-and-verification) to pin a digest or build from source):
 
-1. **Install or build `no-comments`:** Download a SHA-256-verified binary from the [latest GitHub Release](https://github.com/rbeauchamp/lean-no-comments/releases/latest) or build from source against `leanprover/lean4:v4.36.0` (see [Installation & Verification](#installation--verification)).
-2. **Configure workspaces (`.no-comments.json`):** Map every tracked `.lean` file in the repository to an explicit Lake workspace or explicit `exclude` prefix (see [Configuration: `.no-comments.json`](#configuration-no-commentsjson)).
-3. **Adopt with a 2-PR ratchet lifecycle:** Freeze baseline comments with `no-comments inventory --json > comment-ratchet.json`, verify PR 1 with `no-comments check --bootstrap --base-ref origin/main`, then drop `--bootstrap` on PR 2+ and drain legacy comments monotonically toward `[]` using [`/delete-comment`](skills/delete-comment/SKILL.md).
-
-| Command | Purpose | Key Flags |
-|---|---|---|
-| `no-comments inventory` | Audit tracked `.lean` files or emit canonical ratchet JSON | `[<file>]`, `--file <file>`, `--json`, `--repo <dir>`, `--config <path>`, `--jobs <n>` |
-| `no-comments check` | Enforce exact ratchet sync and merge-base monotonicity | `[--file <file>]`, `--shard <s/K>`, `--base-ref <ref>`, `--bootstrap`, `--repo <dir>`, `--config <path>`, `--jobs <n>` |
-| `no-comments --version` / `--help` | Print binary version + compiled Lean version or CLI usage | `--version` (`-V`), `--help` (`-h`) |
-
-## Mission
-
-Comments in Lean 4 codebases tend to drift into three failure modes: restating what the type or proof already expresses, apologizing for weak abstractions instead of fixing them, or drifting out of sync while code and theorems evolve. Rather than waiting for a massive rewrite day, `no-comments` locks the baseline in place immediately—freezing total comments and distinct comment lines across every tracked `.lean` file—and pairs that enforcement with the repeatable [`/delete-comment`](skills/delete-comment/SKILL.md) skill to drive legacy comment counts monotonically toward zero.
-
-## Trusted Computing Base (TCB)
-
-`lean-no-comments` isolates a **pure, linted decision core** (`NoCommentsCore`, claimed by `lakefile.toml`'s `defaultTargets`) from an **unclaimed runtime and elaboration harness** (`NoCommentsCLI` and `NoComments.Main`):
-
-- **Pure, formally verified core (`NoCommentsCore`: `NoComments.Core`, `NoComments.Config`, `NoComments.RatchetCore`):** Zero `IO`, zero `Lake`, zero `partial`, zero `sorry`, audited under `regula` `standard-logical`.
-- **Isolated formal specification (`specification/` `NoCommentsSpecification`):** Uses `lean-intent` `v0.5.0` to prove adequacy, bi-directional blind second-model comparison, owner confirmation via `LeanIntent.Confirmation`, end-to-end `Meets` refinement for all 17 pure contracts, typed `Required` theorem coverage, and strict compiled IR reachability from `no-comments` via `LeanIntent.Execution.Read.checkStrict` without adding `lean-intent` dependency weight to the shipped binary (see [specification/README.md](specification/README.md) and [specification/confirmation.md](specification/confirmation.md)).
-- **Runtime & elaboration harness (`NoCommentsCLI` and `NoComments.Main`):** Handles filesystem I/O, Git queries, Lake workspace loading, and parallel worker processes outside the proved core.
-
-### Formally Verified Across `NoCommentsCore` and `specification/`
-
-Every theorem in `NoComments/Core.lean`, `NoComments/RatchetCore.lean`, and `specification/NoCommentsSpecification/` depends solely on standard logical axioms (`[propext, Classical.choice, Quot.sound]` or subsets thereof), verified under `regula/lint` (`standard-logical`) and `lake exe spec-check`:
-
-- **Trivia and syntax byte-interval completeness:** `scanTrivia_coverage`, `checkSlice_coverage`, `collectSyntax_coverage`, `collectRanges_coverage`, and `sourceOrder_mem_iff` (with `collectRanges_meets` and `sourceOrder_meets` in `NoCommentsSpecification.Refinement.Core`) prove that `scanTrivia` and `collectSyntax` run with total structural/well-founded recursion (zero `partial` functions) and account for **every single byte** in `[0, endPos)` across every command range—either covered by an original syntax leaf passing `checkToken`, a recorded comment span in `CommentAcc.spans`, or scanned whitespace (`ByteAccounted`).
-- **Token boundary safety:** `checkToken_ok_iff` and `checkToken_meets` prove a parser token passes `checkToken` if and only if it contains no `--` / `/-` sequence and no `--` / `/-` boundary crossing, parses identically as a literal/identifier, or matches a registered symbol parser.
-- **Exact distinct line counting and comment extraction:** `distinctCommentLines_exact`, `distinctCommentLines_unique`, `isFingerprint_meets`, `fingerprint_meets`, `distinctCommentLines_meets`, and `analyzeComments_meets` establish exact cardinality of the sorted duplicate-free line union, 16-char lowercase hex fingerprints, and pure per-file comment summaries.
-- **Ratchet sorting, multiset monotonicity, and check validation:** `firstOutOfOrder_eq_none_iff`, `sortFingerprints_count`, `missingFrom_count`, `missingFrom_isEmpty_iff`, `missingFrom_both_isEmpty_iff`, `parseRatchetJson_meets`, `checkExactSync_meets`, `checkMonotonicFile_meets`, and `validateCheck_meets` prove sortedness validation (`Pairwise (· ≤ ·)`), count-preserving sorting, exact multiset subset/equality semantics, pure `Lean.Json` ratchet record decoding, exact sync, and strict downward merge-base monotonicity.
-- **Deterministic sharding grammar, partition, and validation equivalence (`NoComments.RatchetCore`):** `parseShardSpec_ok_iff`, `shardSelects_iff`, `shardSelects_existsUnique`, `shardIndices_disjoint`, `shardIndices_union`, `sortCheckedFiles_eq_of_perm`, `selectShardFiles_eq_of_perm`, `selectShardFiles_cover`, `selectShardFiles_disjoint`, `selectShardFiles_sum_sizes`, `validateShardCheck_ok_iff`, `validateShardCheck_all_shards_implies_validateCheck`, and `validateCheck_implies_validateShardCheck` prove strict decimal `<s/K>` parsing (`1 ≤ K ≤ 1024`, `0 ≤ s < K`, no leading zeros or whitespace), order-independent lexicographic partitioning into `K` pairwise-disjoint shards covering every checked file, fail-closed 1-to-1 shard analysis and global ratchet validation, and sound/complete equivalence between passing all `K` shards and unsharded `validateCheck`.
-- **Configuration record decoding and exhaustive unambiguous classification:** `parseConfigJson_meets`, `classifyFile_meets`, and `classifyTrackedFiles_meets` prove strict pure `Lean.Json` `.no-comments.json` record decoding/normalization/schema validation and fail-closed classification where every tracked file matches at most one `exclude` prefix and (when unexcluded) exactly one workspace.
-
-### Unproved Harness TCB (`NoCommentsCLI` and External Boundaries)
-
-- **Unproved `NoCommentsCLI` and binary modules (`NoComments.ConfigIO`, `NoComments.Ratchet`, `NoComments.Runner`, `NoComments.LakeEnv`, `NoComments.Worker`, `NoComments.TestListing`, and `NoComments.Main`):** Filesystem reads/writes, raw JSON parsing via `Lean.Json.parse` (`NoComments.ConfigIO.loadConfig`, `NoComments.Ratchet.loadCurrentRatchet`, and `NoComments.Ratchet.resolveBaseRatchet`) ahead of the proved pure `Lean.Json` decoders (`NoComments.Config.parseConfigJson` and `NoComments.RatchetCore.parseRatchetJson`), subprocess execution, CLI flag parsing and `--shard` target dispatch (with multi-job CI responsible for running and requiring all `K` shards `0/K`..`(K-1)/K` against the same commit), multi-worker IPC, `lakefile.toml` / workspace discovery, structural `.olean` `parserExtension`-transparency scanning (`--scan-oleans`) and closed syntax-inert command skipping with fail-closed fallback to full elaboration, and the persistent-worker isolation boundary (files scheduled onto the same bounded persistent worker within an identical runtime environment share an OS process and assume elaborated commands and imported plugins/initializers do not depend on per-file isolation of process-global mutable state such as imported `IO.Ref`s, native plugin globals, or OS environment mutations).
-- **Lean `v4.36.0` runtime and parser/elaboration internals:** Dynamic library loader (`Lean.loadDynlib`, `Lean.loadPlugin`), opaque `Lean.Json.parse` / `Json.Parser.anyCore`, `Lean.readModuleData` / `Lean.readModuleDataParts`, `Lean.Parser.parseHeader`, `Lean.importModulesCore` / `Lean.finalizeImport` / `Lean.getRegularInitAttrModIdxs`, `Elab.checkDeprecatedImports`, `Elab.checkModuleNamePortability`, `Elab.Frontend.elabCommandAtFrontend`, `Elab.derivingHandlersRef`, and `Parser.parseCommand` / `Parser.parserExtension` / `Parser.tokenFn` / `Parser.interpolatedStrFn` / `Parser.symbolFn`.
-- **Lake and toolchain checks:** Workspace/environment evaluation (`lake env`, `Lake.loadWorkspace`, `Lake.setupServerModule`, `Lake.dirExt`, `lake setup-file --no-build`) and toolchain version checks (`lean --version` version + commit hash).
-- **Git and operating-system behavior:** Git invocation (`git ls-files --full-name -z -- '*.lean'`, `git merge-base`, `git ls-tree`, `git show`) and operating-system filesystem behavior.
-
-## Configuration: `.no-comments.json`
-
-Place `.no-comments.json` at the repository root:
-
-```json
-{
-  "workspaces": [
-    {
-      "dir": ".",
-      "srcDir": ".",
-      "lakeArgs": [],
-      "toolPrefixes": ["tools/"],
-      "excludePrefixes": ["specification/"]
-    },
-    {
-      "dir": "specification",
-      "srcDir": "src",
-      "lakeArgs": ["-f", "lakefile.toml"],
-      "toolPrefixes": [],
-      "excludePrefixes": []
-    }
-  ],
-  "exclude": [
-    {
-      "prefix": "docs/LiterateGuide.lean",
-      "reason": "Literate Verso prose document"
-    },
-    {
-      "prefix": "docs/LiterateGuide/",
-      "reason": "Literate Verso documentation sections"
-    }
-  ],
-  "ratchet": "tools/comment-ratchet.json"
-}
+```sh
+curl -fsSL https://raw.githubusercontent.com/rbeauchamp/lean-no-comments/main/scripts/install.sh | sh
 ```
 
-### Coverage & Fail-Closed Rules
+### Updating
 
-- **Exhaustive, unambiguous file coverage:** Every tracked `.lean` file returned by `git ls-files --full-name -z -- '*.lean'` must match **at most one** top-level `exclude` rule and, if unexcluded, **exactly one** workspace in `workspaces` (respecting workspace-relative `excludePrefixes`). Any unowned or doubly owned file fails closed.
-- **`dir` and `ratchet`:** Repository-relative paths. Top-level `exclude[].prefix` is also repository-relative; `srcDir`, `toolPrefixes`, and `excludePrefixes` inside a workspace are relative to `workspaces[i].dir`. Trailing `/` matches directory trees (`tools/` matches `tools/Check.lean`); paths without `/` match exact files or subtrees (`lakefile.lean` matches only `lakefile.lean`; `docs` matches `docs` or `docs/...`).
-- **Toolchain lock:** Before inspecting any workspace, `no-comments` runs `lean` (`lean [<+toolchain>] --version`, forwarding any leading Elan `+toolchain` selector from `lakeArgs`) in that workspace and then verifies `<LEAN_SYSROOT>/bin/lean --version` returned by Lake, failing closed if `LEAN_SYSROOT` is empty or either the Lean version or commit githash disagrees with the compiled binary.
-- **Native worker isolation — workspace preparation:** Each active workspace is prepared in parallel up to `--jobs` across distinct resolved TOML Lake workspaces that meet all of: no `-f`/`--file` or `--packages`, no `lakefile.lean`, default `lakefile.toml` and `lake-manifest.json` storage paths, non-`lakefile.lean` local path dependencies, and verified isolated `.lake` storage; workspaces sharing a Lake root or whose storage disjointness cannot be established are serialized.
-- **Native worker isolation — single `lake <lakeArgs> env` pass & `Lake.dirExt`:** Captures workspace paths once per active workspace using `--print-env` and `prepareToolImports` directly for tool-only invocations, or `Lake.loadWorkspace` (`mod.setup.fetch` with `mod.serverOptions`, `mod.header.fetch`, `Lake.setupServerModule`, and `Lake.realConfigFile` for `lakefile.lean`, falling back to `lake setup-file --no-build` and `prepareToolImports` for `toolPrefixes` scripts) whenever non-tool targets are present, propagating Lake's resolved package directory into `Lake.dirExt` in compiled workers for the active configuration file across batch, `toolPrefixes`, and fallback targets (leaving non-configuration modules named `lakefile` unset) so `Lake.DSL.__dir__` resolves identically to Lake while staged `lean --run` runners remain free of `Lake` imports.
-- **Native worker isolation — `.olean` `parserExtension`-transparency bucketing, bounded persistent worker pool & prefix caching:** For multi-file runs, a short-lived `--scan-oleans` subprocess inspects each workspace's `.olean`/`.olean.server`/`.olean.private`/`.ir` artifacts structurally via `Lean.readModuleData` / `Lean.readModuleDataParts` (never by module-name lists, using effective `inServer := !isModule || inServer` matching `Lean.importModulesCore`'s `globalLevel ≥ .server`), classifying a module as parser-transparent only when Lean's `Lean.namespacesExt` extension name resolves uniquely, the module loads cleanly, matches the target's module-system compatibility, has zero non-empty entries in `parserExtension`, `aliasExtension`, `regularInitAttr`, `builtinInitAttr`, `macroAttribute`, `commandElabAttribute`, `inductiveElabAttr`, `termElabAttribute`, `doElemElabAttribute`, `controlInfoElemAttribute`, `precheckAttribute`, `tacticElabAttribute`, `grindTacElabAttribute`, `tryTacticElabAttribute`, `symSimprocElabAttribute`, `symDischargerElabAttribute`, `symDSimprocElabAttribute`, `trySuggestionExtension`, `simprocExtension`, `simprocSEvalExtension`, `simprocDeclExt`, `cbvSimprocExtension`, `cbvSimprocDeclExt`, `frameProcExt`, `librarySuggestionsExt`, `passManagerExt`, or `ConstantFold.folderExt`, and declares no `Parser`/`TrailingParser`/`ParserDescr`/`TrailingParserDescr`, `Lean.Syntax`, or `autoParam`-mentioning constants. Transparent modules (up to a bounded expansion fanout so barrel modules are not exploded) are expanded through the exact `Lean.importModulesCore` module-system lattice, transitively dominated frontier imports are pruned via exact reachability bitsets, truly omitted namespaces are extracted directly from `Lean.namespacesExt` over modules not loaded by the pruned frontier (via an exact `importModulesCore` BFS for `module` targets), and remaining syntax-effective imports are ordered frequency-descending (breaking ties by module name) to group targets into shared syntax buckets and cache shared and adjacent-group longest-common-prefix `Lean.ImportState` snapshots across distinct buckets. Each persistent worker loads required `dynlibs` / `plugins` once via `Lean.loadDynlib` / `Lean.loadPlugin`, binds permanently to its `ProcessRuntimeKey` (separating permanent process binding, prefix snapshots, and `runtimeOnlyMods` tracking from optional `LastEnvCache` so even caught fast-path import errors never downgrade a bound worker, drop `runtimeOnlyMods`, or reload dynlibs/plugins, and failing closed on runtime mismatch), reuses its exact loaded base `Environment` (verified per loaded module against `ImportArtifacts`) on consecutive identical-bucket files, fails closed to a fresh worker retry before running initializers if a previously `.runtime`-only module with `[init]` entries is subsequently needed with runtime initialization enabled (`Lean.getRegularInitAttrModIdxs`), resolves each target's real filesystem path in the worker for both `--worker-loop` and single-shot `--worker` modes and passes it to `Lean.Parser.mkInputContext` (so relative `include_str` paths resolve against the file's real directory while diagnostic locations and inventory, check, and ratchet reports retain canonical repository-relative paths), and recycles workers cleanly across incompatible heavy closures or bounded private relocated-region / distinct-environment ceilings.
-- **Native worker isolation — closed syntax-inert command fast path, fail-closed fallback & shared-process boundary:** Each file reuses the imported base `Environment` before `setMainModule` / `setModulePackage` with a fresh `Command.State`, restored workspace working directory (`IO.Process.setCurrentDir`), reset heartbeat counter, and loop-scoped Lean `stdin` isolation plus fail-closed `stdout` capture (refusing any unexpected stdout bytes emitted during elaboration), and parses every command through `Lean.Parser.parseCommand` before passing all contiguous `CommandRange`s to the untouched `NoComments.Core.collectRanges`. On non-`lakefile.lean` targets with zero active plugins (after stripping `libLake_shared` on non-dynlib targets) where runtime checks confirm zero non-builtin global or `scopedEntries` `macroAttribute` / `commandElabAttribute` hooks on all 14 fast-pathed command kinds (`declaration`, `in`, `variable`, `include`, `omit`, `moduleDoc`, `open`, `set_option`, `universe`, `namespace`, `section`, `end`, `eoi`, `exit`), zero non-sysroot `LCNF.passManagerExt` compiler passes, `ConstantFold.folderExt` constant folders, or `Lean.Syntax`/`autoParam` constants, and zero non-sysroot global or `scopedEntries` hooks on any core syntax kind across `termElabAttribute`, `inductiveElabAttr`, `doElemElabAttribute`, `controlInfoElemAttribute`, `precheckAttribute`, `tacticElabAttribute`, `grindTacElabAttribute`, `tryTacticElabAttribute`, `symSimprocElabAttribute`, `symDischargerElabAttribute`, `symDSimprocElabAttribute`, and `macroAttribute` (plus `ident`/`choice`/`null` macros), the worker skips `Lean.Elab.Frontend.elabCommandAtFrontend` only for a closed, source-verified set of syntax-inert commands (`Lean.Parser.Command.declaration` with closed Lean builtin non-parser attributes whose priority/argument syntax is also macro-checked and with `@[ext]` and core-macro-hooked attributes gated on zero custom simproc/`try_suggestion`/`frameproc`/`library_suggestions` hooks, unique `Lean.ResolveName.resolveGlobalName`-verified single-handler `builtin_initialize` deriving classes excluding `TypeName` when no custom simproc/`try_suggestion`/`frameproc`/`library_suggestions` hook is active, dotted-name `expandNamespacedDeclaration` namespace-activation and `currNamespace`-shift checks, and an AST/pure-`MacroM` scan rejecting `Lean.Parser.Command.versoCommentBody`, `Lean.Parser.Command.contractDeclVal`, `Lean.Parser.Command.computedFields`, syntax quotations/dynamic quotations under incomplete environments, and—outside `debug.byAsSorry`-skipped `theorem ... := by ...` proofs—`autoParam` identifiers, `Lean.byElab`, `Lean.includeStr`, `Lean.Parser.Tactic.runTac`, any non-sysroot global or scoped term/inductive/do/controlInfo/precheck/tactic/grind/try/sym* elaborator, (whenever a non-sysroot `.importedEntries` entry is present in `trySuggestionExtension`/`Simp.simprocExtensionMapRef`/`simprocDeclExt`/`Cbv.cbvSimprocExtension`/`cbvSimprocDeclExt`/`VCGen.frameProcExt`/`LibrarySuggestions.librarySuggestionsExt`) tactic blocks (`by`/`by'`/`binderTactic`/`monotonicityBy`/`tacticSeq*`/`by?`), `Term`/`Tactic.set_option`, and `!debug.byAsSorry`, plus any non-core macro (or core macro under those tactic/simproc hooks) whose pure `MacroM` expansion is scoped, environment-dependent under an incomplete environment, ambiguous, exceeds depth 64, fails, or produces rejected syntax; plain markdown `moduleDoc`; syntax-checked `variable` and `omit`; `include`; and validated `in` wrappers threading live `openDecls` and option values), elaborates `namespace`/`section`/`end`/`set_option`/`universe` directly, tracks namespaces and declaration prefixes introduced by skipped local declarations, checks every standalone `open` for relative shadowing, ambiguity, and live `scopedEntries` prefixes before elaborating/activating or applying reduced opens, and checks every `Command.«in»`, `Term.«open»`, and `Tactic.«open»` for relative shadowing, alias resolution, ambiguity, live `scopedEntries` prefixes, and `scopedHookNamespaces` activation; any parse error, shadowing/unverified `open`, unknown/type-mismatched option, matched custom term/tactic/simproc/macro hook, or non-inert command (such as `syntax`, `macro`, `notation`, `elab`, `attribute`, `initialize`, `mutual`, `#*`, or custom DSL commands) immediately triggers a fail-closed `fallbackFull` pass that re-runs the file under unmodified full imports and full `elabCommandAtFrontend` (overriding **only** `Elab.async := false`, `debug.byAsSorry := true`, `debug.skipKernelTC := true`, `warn.sorry := false`, `warningAsError := false`, and `linter.all := false`). Because batches sharing an identical runtime environment may run in one bounded persistent OS process with its loaded module initializers/plugins, persistent worker reuse assumes elaborated commands and imported plugins do not rely on per-file isolation of process-global mutable state (`IO.Ref`s, native plugin globals, or OS environment mutations).
+Re-run the same installer command above to verify and install the latest release from [GitHub Releases](https://github.com/rbeauchamp/lean-no-comments/releases) (matching your repository's `lean-toolchain`).
 
-## CLI Reference
+## Usage
 
-```text
-no-comments inventory [<file>] [--file <file>] [--json] [--repo <dir>] [--config <path>] [--jobs <n>]
-no-comments check [--file <file>] [--base-ref <ref>] [--bootstrap] [--repo <dir>] [--config <path>] [--jobs <n>]
-no-comments check --shard <s/K> [--base-ref <ref>] [--repo <dir>] [--config <path>] [--jobs <n>]
-no-comments [--version | --help]
+From the root of a built Lean 4 repository, initialize configuration and baseline in one step, then run the default check on subsequent changes:
+
+```sh
+no-comments init
+no-comments check
 ```
 
-### Subcommands & Flags
+In GitHub Actions (with `actions/checkout` `fetch-depth: 0`), run the reusable SHA-256-verified composite action pinned to a release commit SHA:
 
-- `inventory [<file>]`: Audits all checked files (or one target file) and prints per-file counts and repository totals. Pass `--json` to emit the canonical sorted ratchet JSON (`[]` when zero comments remain).
-- `check`: Verifies (1) exact sync between live Lean comments and the checked-in ratchet file, and (2) strict monotonicity (`missingFrom live base` empty and `liveLines ≤ baseLines` per file) against the ratchet at `git merge-base HEAD <base-ref>`. Fails closed whenever `merge-base` cannot be computed or `<base-ref>` does not exist.
-- `--base-ref <ref>`: Target branch/commit for `merge-base` (defaults to `origin/main` when present, otherwise `main`). Never silently masks a broken `origin/main` merge-base with `main`.
-- `--bootstrap`: Admits a missing `<ratchet>` file at the computed merge-base **only** when the merge-base commit is reachable and genuinely lacks `<ratchet>`. If `<ratchet>` already exists at the merge-base, `--bootstrap` still enforces full monotonicity against it.
-- `--file <file>`: Targets a single tracked file for fast iterative checks (while still validating repository config coverage and ratchets).
-- `--shard <s/K>` / `--shard=<s/K>`: Deterministic fail-closed sharding for `check` (`s` and `K` strict non-negative decimals with no whitespace or leading zeros except `"0"`, `1 ≤ K ≤ 1024`, `0 ≤ s < K`). Lexicographically sorts all checked files, checks exact sync and merge-base monotonicity for every file at index `idx` with `idx % K == s`, enforces a fail-closed 1-to-1 match between worker analyses and the shard's file list, and still runs global repository coverage, excluded/unknown ratchet checks, and global ratchet non-regression against merge-base on every shard. Emits the distinct status line `ok: shard s/K: <shardCount>/<totalChecked> file(s) checked (<excluded> excluded), <comments> comment(s), <lines> line(s), merge-base <shortSha>` so a single shard can never masquerade as a full unsharded pass. Fails closed on duplicate `--shard` and cannot be combined with `inventory`, `--file`, or `--bootstrap`; CI must run and require all `K` shards (`0/K` through `(K-1)/K`) on the same commit for full-repo coverage.
-- `--jobs <n>` / `-j <n>`: Number of concurrent worker processes (defaults to `min(cpus, 8)`).
-- `--repo <dir>` / `--config <path>`: Run against a specified Git repository root or explicit configuration file path.
-
-## Bootstrap Workflow (2-PR Lifecycle)
-
-1. **PR 1 (Adoption + Baseline Freeze):**
-   - Build affected Lake workspaces (`lake build`).
-   - Add `.no-comments.json` covering every tracked `.lean` file.
-   - Generate the baseline ratchet:
-     ```bash
-     no-comments inventory --json > comment-ratchet.json
-     ```
-   - Verify locally and in CI with `--bootstrap`:
-     ```bash
-     no-comments check --bootstrap --base-ref origin/main
-     ```
-   - Ensure GitHub Actions uses `actions/checkout` with `fetch-depth: 0` so `git merge-base HEAD origin/main` succeeds.
-2. **PR 2+ (Strict Ratchet Enforcement & Drain-Down):**
-   - Drop `--bootstrap` in CI so missing ratchets at merge-base always fail closed.
-   - Whenever deleting or migrating comments using [`/delete-comment`](skills/delete-comment/SKILL.md), regenerate the ratchet (`no-comments inventory --json > <ratchet>`) and verify `no-comments check` passes before pushing.
-
-## Installation & Verification
-
-### Prebuilt Release Binaries (with SHA-256 Verification)
-
-Download the release binary and `.sha256` file matching your platform (`darwin-arm64` or `linux-x86_64`) from the [latest GitHub Release](https://github.com/rbeauchamp/lean-no-comments/releases/latest) (all releases are listed on [GitHub Releases](https://github.com/rbeauchamp/lean-no-comments/releases)):
-
-```bash
-TARGET="linux-x86_64" # or darwin-arm64
-# Copy the latest tag (e.g. vX.Y.Z) from https://github.com/rbeauchamp/lean-no-comments/releases/latest
-VERSION="<latest-release-tag>"
-BASE_URL="https://github.com/rbeauchamp/lean-no-comments/releases/download/${VERSION}"
-
-# Download, validate sidecar matches exact target binary, verify SHA-256, and run:
-curl -fsSLO "${BASE_URL}/no-comments-${TARGET}" &&
-curl -fsSLO "${BASE_URL}/no-comments-${TARGET}.sha256" &&
-SUM_LINE="$(LC_ALL=C awk -v f="no-comments-${TARGET}" '
-  NR == 1 && length($0) == 66 + length(f) && substr($0, 65) == "  " f && substr($0, 1, 64) ~ /^[0-9a-f]+$/ { line = $0; next }
-  { bad = 1 }
-  END { if (NR != 1 || bad) exit 1; print line }
-' "no-comments-${TARGET}.sha256")" &&
-if command -v sha256sum >/dev/null 2>&1; then
-  printf '%s\n' "${SUM_LINE}" | sha256sum -c -
-else
-  printf '%s\n' "${SUM_LINE}" | shasum -a 256 -c -
-fi &&
-chmod +x "no-comments-${TARGET}" &&
-./"no-comments-${TARGET}" --version
+```yaml
+- uses: rbeauchamp/lean-no-comments@<commit-sha> # vX.Y.Z
 ```
 
-### Build from Source
+See [SPEC.md](SPEC.md#cli-reference) for the full CLI reference, `.no-comments.json` configuration, sharding, and the 2-PR CI bootstrap lifecycle.
 
-Requires Lean matching [`lean-toolchain`](lean-toolchain) (`leanprover/lean4:v4.36.0`):
+## Learn More & License
 
-```bash
-git clone https://github.com/rbeauchamp/lean-no-comments.git
-cd lean-no-comments
-lake build --wfail
-env -u REGULA_FULL lake lint
-lake build --wfail NoCommentsCLI
-lake build --wfail no-comments
-(cd specification && lake build --wfail && env -u REGULA_FULL lake lint && lake build spec-check --wfail && lake exe spec-check)
-./.lake/build/bin/no-comments check
-```
-
-## Skill Integration
-
-Copy or link [`skills/delete-comment/`](skills/delete-comment/) (`SKILL.md`) into your project or global skills directory so `/delete-comment` automatically discovers `.no-comments.json`, applies the four-category comment audit, migrates true decision records into project documentation, and drains the ratchet cleanly.
-
-## Acknowledgments
-
-Special thanks to [Matt Pocock](https://github.com/mattpocock), whose [November 20, 2026 post](https://x.com/mattpocockuk/status/2123798388227403983) inspired this tool and workflow. His framing—classifying every comment as a tautology, excuse, stale note, or real decision record, then pairing automated comment-ban enforcement with a repeatable refactoring pass—shaped both `no-comments`'s ratcheted zero-growth design and the companion [`/delete-comment`](skills/delete-comment/SKILL.md) skill.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+- Full specification, Trusted Computing Base, `.no-comments.json` schema, CLI reference, GitHub Action inputs, 2-PR bootstrap workflow, and source build: [SPEC.md](SPEC.md)
+- Companion comment-draining agent skill: [`/delete-comment`](skills/delete-comment/SKILL.md)
+- Isolated formal specification and owner confirmation record: [specification/README.md](specification/README.md) · [specification/confirmation.md](specification/confirmation.md)
+- Contributing, local verification, agent rules, and documentation ownership: [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md)
+- Security policy and code of conduct: [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- Licensed under the [MIT License](LICENSE).

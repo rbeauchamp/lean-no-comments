@@ -8,7 +8,8 @@ def loadCurrentRatchet (repoRoot : System.FilePath) (ratchetRel : String) :
     IO (Std.HashMap String RatchetCore.RatchetEntry) := do
   let path := repoRoot / ratchetRel
   unless (← path.pathExists) do
-    throw <| IO.userError s!"ratchet file not found: {path}"
+    throw <| IO.userError
+      s!"ratchet file not found: {path} (run `no-comments init` to initialize, or `no-comments inventory --json > {ratchetRel}` to generate it)"
   let meta_ ← path.metadata
   unless meta_.type == .file do
     throw <| IO.userError s!"ratchet path is not a regular file: {path}"
@@ -82,7 +83,7 @@ def resolveBaseRatchet (repoRoot : System.FilePath) (ratchetRel : String)
         return (baseSha, none)
       else
         throw <| IO.userError
-          s!"missing '{ratchetRel}' at merge-base {baseSha}; pass --bootstrap only when adopting comment-ban for the first time"
+          s!"missing '{ratchetRel}' at merge-base {baseSha}; run `no-comments init` locally or pass --bootstrap only when adopting comment-ban for the first time"
   unless mode == "100644" || mode == "100755" do
     throw <| IO.userError s!"{baseSha}:{ratchetRel} has unsupported git mode '{mode}' (expected regular file blob)"
   let (typeCode, typeOut, typeErr) ← runGit repoRoot #["cat-file", "-t", s!"{baseSha}:{ratchetRel}"]

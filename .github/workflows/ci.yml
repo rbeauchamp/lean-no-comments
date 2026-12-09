@@ -30,6 +30,15 @@ jobs:
             git fetch --no-tags origin main:refs/remotes/origin/main
           fi
 
+      - name: Verify installer script syntax and ShellCheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -n scripts/install.sh
+          if [ "$(uname -s)" = "Linux" ] || command -v shellcheck >/dev/null 2>&1; then
+            shellcheck scripts/install.sh
+          fi
+
       - name: Install Lean from lean-toolchain with SHA-256 verification
         uses: ./.github/actions/install-lean
 
