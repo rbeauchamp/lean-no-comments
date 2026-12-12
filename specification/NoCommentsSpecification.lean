@@ -1,6 +1,5 @@
 module
 
-public import NoCommentsSpecification.OwnersLog
 public import NoCommentsSpecification.Implementations
 public import NoCommentsSpecification.Required
 public import NoCommentsSpecification.Execution

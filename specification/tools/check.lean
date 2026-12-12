@@ -85,58 +85,6 @@ def implDecls (env : Environment) : CoreM (List Name) := do
       throwError "no implementation declarations found in {modName}"
   return acc.reverse
 
-def delegatedRecordNames : List String :=
-  [ "NoCommentsSpecification.CoreRecords.fingerprintRecord"
-  , "NoCommentsSpecification.CoreRecords.checkTokenRecord"
-  , "NoCommentsSpecification.CoreRecords.collectRangesRecord"
-  , "NoCommentsSpecification.CoreRecords.missingFromRecord"
-  , "NoCommentsSpecification.ConfigRecords.parseConfigRecord"
-  , "NoCommentsSpecification.ConfigRecords.classifyFileRecord"
-  , "NoCommentsSpecification.ConfigRecords.classifyTrackedRecord"
-  , "NoCommentsSpecification.RatchetRecords.parseRatchetRecord"
-  , "NoCommentsSpecification.RatchetRecords.checkExactSyncRecord"
-  , "NoCommentsSpecification.RatchetRecords.checkMonotonicFileRecord"
-  , "NoCommentsSpecification.RatchetRecords.validateCheckRecord" ]
-
-def sameRecordSet (expected actual : List String) : Bool :=
-  actual.length == expected.length &&
-    actual.all expected.contains && expected.all actual.contains
-
-def checkDelegationBoundary (confirmed : Confirmation.Report) : MetaM Unit := do
-  let ownerId : LeanIntent.Ident := NoCommentsSpecification.Explanations.ownerId
-  let agentId : LeanIntent.Ident := NoCommentsSpecification.Explanations.agentId
-  let agentDelId : LeanIntent.Ident := NoCommentsSpecification.Explanations.agentDelegationId
-  let expectedCount := recordNames.length + delegatedRecordNames.length
-  unless confirmed.counted.length == expectedCount do
-    throwError "expected {expectedCount} counted answers, got {confirmed.counted.length}"
-  for (stmt, ans) in confirmed.counted do
-    unless stmt.source.recorded do
-      throwError "counted answer {stmt.id.toString} is missing source provenance"
-    if LeanIntent.Confirmation.isRestatementAnswer ans || ans.kind != .possibility then
-      unless ans.author == ⟨ownerId, none⟩ && ans.verdict == .confirmed do
-        throwError "owner-level question {ans.consequence} on {ans.record} requires direct owner authority"
-    else
-      if let some d := ans.author.delegation then
-        unless ans.author == ⟨agentId, some agentDelId⟩ && d == agentDelId &&
-            ans.verdict == .confirmed && delegatedRecordNames.contains ans.record do
-          throwError "delegated answer {stmt.id.toString} on {ans.record} exceeds below-owner delegation scope"
-      else
-        unless ans.author == ⟨ownerId, none⟩ && ans.verdict == .confirmed do
-          throwError "non-delegated answer {stmt.id.toString} has unexpected authority"
-  let texts ← Confirmation.Read.logTexts ``NoCommentsSpecification.OwnersLog.noCommentsOwnersLog
-  for t in texts do
-    let some stmt := Statement.parse t
-      | throwError "unparseable statement in OwnersLog"
-    if let .delegation del := stmt.body then
-      let recordsOk := match del.scope.records with
-        | .only rs => sameRecordSet delegatedRecordNames rs
-        | _ => false
-      unless del.delegator == ⟨ownerId, none⟩ && del.delegate.name == agentId &&
-          recordsOk &&
-          del.scope.confirm && !del.scope.decline && !del.scope.retract &&
-          !del.mayPassOn do
-        throwError "delegation {stmt.id.toString} exceeds confirmed below-owner-level grant"
-
 def expectedAuditTargets : List Name :=
   [ ``NoCommentsSpecification.AdequacyCore.isFingerprint_verdicts
   , ``NoCommentsSpecification.AdequacyCore.isFingerprint_witnesses_whole
@@ -403,7 +351,7 @@ def checkRequiredMembership (built : Array Name)
     unless foundThms.length == expectedThms.length do
       throwError "required theorem count mismatch under {reqName}: expected {expectedThms.length}, got {foundThms.length}"
 
-def expectedAxiomTargets : Nat := 1362
+def expectedAxiomTargets : Nat := 1326
 
 def specCheckTargets (env : Environment) : List Name :=
   env.constants.fold (init := []) fun acc n ci =>
@@ -612,8 +560,7 @@ def isDeclMeta' (env : Environment) (declName : Name) : Bool :=
   isMarkedMeta env inferFor || isDeclMeta env inferFor
 
 def allowedUnusedImports : List (Name × Import) :=
-  [ (`NoCommentsSpecification, { module := `NoCommentsSpecification.OwnersLog, isExported := true })
-  , (`NoCommentsSpecification, { module := `NoCommentsSpecification.Implementations, isExported := true })
+  [ (`NoCommentsSpecification, { module := `NoCommentsSpecification.Implementations, isExported := true })
   , (`NoCommentsSpecification, { module := `NoCommentsSpecification.Required, isExported := true })
   , (`NoCommentsSpecification, { module := `NoCommentsSpecification.Execution, isExported := true })
   , (`NoComments.TestListing, { module := `Lake.CLI.Error, isExported := false, isMeta := true })
@@ -1147,7 +1094,7 @@ public unsafe def main (args : List String) : IO Unit := do
      , { module := `NoCommentsSpecification, importAll := true } ]
   let env ← importModules mods {} (loadExts := true)
   let ctx : Core.Context := { fileName := "<check>", fileMap := default }
-  let ((implCountDecls, auditCount, axCount, confCount, implCount, reqCount, execCount), _) ←
+  let ((implCountDecls, auditCount, axCount, implCount, reqCount, execCount), _) ←
       (Meta.MetaM.run' (do
     let impl ← implDecls (← getEnv)
     for recName in recordNames do
@@ -1161,10 +1108,9 @@ public unsafe def main (args : List String) : IO Unit := do
     checkAuditTargets auditTargets
     for tgt in auditTargets do
       CodeAudit.requireCodes tgt
-    let confirmed ← Confirmation.Read.check built
-    unless confirmed.findings.isEmpty do
-      throwError "confirmation findings: {confirmed.findings.length}"
-    checkDelegationBoundary confirmed
+    let ownersLogs ← Confirmation.Read.declaredIn built ``LeanIntent.OwnersLog
+    unless ownersLogs.isEmpty do
+      throwError "unexpected OwnersLog declaration(s) present while confirmation check is retired: {repr ownersLogs}"
     let implemented ← Implementation.Read.check built
     unless implemented.findings.isEmpty do
       throwError "implementation findings: {repr implemented.findings}"
@@ -1192,7 +1138,7 @@ public unsafe def main (args : List String) : IO Unit := do
     unless executed.reached.all (fun (_, exe, _) => exe == `«no-comments») do
       throwError "unexpected executable in execution report: {repr executed.reached}"
     let axCount ← checkAxioms built
-    pure (impl.length, auditTargets.length, axCount, confirmed.counted.length,
+    pure (impl.length, auditTargets.length, axCount,
       implemented.implementations.length, required.theorems.length, executed.reached.length)
-    : Meta.MetaM (Nat × Nat × Nat × Nat × Nat × Nat × Nat))).toIO ctx { env := env }
-  IO.println s!"check ok: records={recordNames.length} impl_excluded={implCountDecls} code_audited={auditCount} confirmed_answers={confCount} implemented={implCount} required_theorems={reqCount} executed={execCount} axiom_checked={axCount} import_checked={importChecked} import_allowlisted={importAllowlisted}"
+    : Meta.MetaM (Nat × Nat × Nat × Nat × Nat × Nat))).toIO ctx { env := env }
+  IO.println s!"check ok: records={recordNames.length} impl_excluded={implCountDecls} code_audited={auditCount} implemented={implCount} required_theorems={reqCount} executed={execCount} axiom_checked={axCount} import_checked={importChecked} import_allowlisted={importAllowlisted}"

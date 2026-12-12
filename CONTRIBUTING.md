@@ -50,7 +50,7 @@ To prevent prose duplication and drift across releases, each documentation file 
 | [README.md](README.md) | Plain-English landing overview, one-command binary install and updating, default `no-comments init` / `no-comments check` and GitHub Action usage, and outbound links |
 | [SPEC.md](SPEC.md) | Mission and ratchet diagram, Trusted Computing Base (`NoCommentsCore` vs. `NoCommentsCLI`), `.no-comments.json` schema, coverage and worker-isolation rules, full CLI reference, GitHub Action reference, 2-PR bootstrap workflow, pinned install and source build, skill integration, and acknowledgments |
 | [specification/README.md](specification/README.md) | Isolated `NoCommentsSpecification` `lean-intent` package architecture, contract/refinement index, blind comparison summary, and `spec-check` audit invariants |
-| [specification/confirmation.md](specification/confirmation.md) | Owner confirmation record (`OwnersLog` provenance) and delegated specification decisions |
+| [specification/confirmation.md](specification/confirmation.md) | Owner confirmation record (historical `OwnersLog` retirement pointer) and delegated specification decisions |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Deductive and formal engineering standards, architecture purity and zero-test/zero-comment policies, local verification commands, PR/commit rules, and this documentation ownership map |
 | [AGENTS.md](AGENTS.md) | Standalone coding-agent entrypoint, review cost-bound/convergence loop rules, evidence honesty rules, and cloud-session protocol |
 | [skills/delete-comment/SKILL.md](skills/delete-comment/SKILL.md) | Portable step-by-step `/delete-comment` agent workflow for auditing and draining Lean comments in target repositories |
