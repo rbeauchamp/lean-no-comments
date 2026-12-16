@@ -52,15 +52,14 @@ To prevent prose duplication and drift across releases, each documentation file 
 | [specification/README.md](specification/README.md) | Isolated `NoCommentsSpecification` `lean-intent` package architecture, contract/refinement index, blind comparison summary, and `spec-check` audit invariants |
 | [specification/confirmation.md](specification/confirmation.md) | Owner confirmation record (historical `OwnersLog` retirement pointer) and delegated specification decisions |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Deductive and formal engineering standards, architecture purity and zero-test/zero-comment policies, local verification commands, PR/commit rules, and this documentation ownership map |
-| [AGENTS.md](AGENTS.md) | Standalone coding-agent entrypoint, review cost-bound/convergence loop rules, evidence honesty rules, and cloud-session protocol |
+| [AGENTS.md](AGENTS.md) | Standalone coding-agent entrypoint, review cost-bound/convergence loop rules, evidence honesty and attribution rules, and cloud-session protocol |
 | [skills/delete-comment/SKILL.md](skills/delete-comment/SKILL.md) | Portable step-by-step `/delete-comment` agent workflow for auditing and draining Lean comments in target repositories |
 | [SECURITY.md](SECURITY.md) | Private vulnerability disclosure scope and boundary against the unproved runtime TCB |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Community behavior standards and reporting process |
 
 ## Pull Requests & Commits
 
-- Coding agents working on `lean-no-comments` must read [AGENTS.md](AGENTS.md), [SPEC.md](SPEC.md), and this file in full before modifying code, proofs, or documentation.
 - Use the four top-level headings of [`.github/pull_request_template.md`](.github/pull_request_template.md) (`# Mission accounting`, `# Decisions`, `# Accepted risk`, `# Root cause`). Keep every paragraph and list item on a single line without hard wrapping.
 - Pull requests are squash-merged onto `main` using the exact PR title and body (so GitHub does not synthesize co-author trailers) after passing local validation (`.no-mistakes.yaml`) and GitHub CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)); `main` refuses direct pushes, force-pushes, and commits without a verified GPG signature, and requires CI checks alongside CodeQL to pass on the exact head commit.
 - Title PRs and commits using [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`, etc.; release versioning follows [SemVer](https://semver.org/)), sign commits with GPG, include zero AI co-author lines, and keep public text free of private repository, internal tool, internal coordination, or local filesystem path names.
-- Pull requests touching paths listed in [`.github/CODEOWNERS`](.github/CODEOWNERS) automatically request review from `@rbeauchamp`.
+- Pull requests automatically request review from `@rbeauchamp` via [`.github/CODEOWNERS`](.github/CODEOWNERS) (`* @rbeauchamp`).
