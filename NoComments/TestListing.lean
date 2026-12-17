@@ -63,6 +63,7 @@ structure CheckResult where
 @[expose] def forbiddenCommandKinds : List SyntaxNodeKind :=
   [``Lean.Parser.Command.eval,
    ``Lean.Parser.Command.evalBang,
+   ``Lean.Elab.Html.htmlCmd,
    ``Lean.Parser.Command.guardCmd,
    ``Lean.guardMsgsCmd,
    ``Lean.guardPanicCmd,
@@ -157,6 +158,7 @@ end
 @[expose] def IsForbiddenCommandKind (k : SyntaxNodeKind) : Prop :=
   k = ``Lean.Parser.Command.eval ∨
   k = ``Lean.Parser.Command.evalBang ∨
+  k = ``Lean.Elab.Html.htmlCmd ∨
   k = ``Lean.Parser.Command.guardCmd ∨
   k = ``Lean.guardMsgsCmd ∨
   k = ``Lean.guardPanicCmd ∨

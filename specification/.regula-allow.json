@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "allow": [
+    {
+      "rule": "RG3010",
+      "module": "NoCommentsSpecification",
+      "imported": "NoCommentsSpecification.Implementations",
+      "reason": "Top-level NoCommentsSpecification barrel module intentionally re-exports Implementations for spec-check and downstream importers."
+    },
+    {
+      "rule": "RG3010",
+      "module": "NoCommentsSpecification",
+      "imported": "NoCommentsSpecification.Required",
+      "reason": "Top-level NoCommentsSpecification barrel module intentionally re-exports Required for spec-check and downstream importers."
+    },
+    {
+      "rule": "RG3010",
+      "module": "NoCommentsSpecification",
+      "imported": "NoCommentsSpecification.Execution",
+      "reason": "Top-level NoCommentsSpecification barrel module intentionally re-exports Execution for spec-check and downstream importers."
+    }
+  ]
+}

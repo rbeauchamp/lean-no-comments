@@ -1,8 +1,6 @@
 module
 
 public import LeanIntent.Declared
-public import NoComments.Core
-public import NoComments.Config
 public import NoComments.RatchetCore
 
 @[expose] public section

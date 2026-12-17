@@ -2,11 +2,8 @@ module
 
 import all Init.Data.String.Substring
 import all Lean.Data.Json.Basic
-public import Std.Data.HashMap.Lemmas
 public import NoCommentsSpecification.BlindSecondModel
-public import NoCommentsSpecification.AdequacyCore
 public import NoCommentsSpecification.AdequacyCollect
-public import NoCommentsSpecification.AdequacyConfig
 public import NoCommentsSpecification.AdequacyRatchet
 
 @[expose] public section
@@ -442,7 +439,7 @@ theorem diff_checkToken_identMismatch :
     · simp at h
       exact absurd h.1 (by decide)
     · contradiction
-  · simp [CoreSpec.registeredSymbol, tok] at h
+  · cases h
   · rw [AdequacyCore.containsOpener_dash] at hno
     contradiction
 

@@ -1,7 +1,6 @@
 module
 
 import all Init.Data.String.Legacy
-public import LeanIntent.Obligations
 public import LeanIntent.Pairs
 public import LeanIntent.Progress
 public import NoCommentsSpecification.Healthy

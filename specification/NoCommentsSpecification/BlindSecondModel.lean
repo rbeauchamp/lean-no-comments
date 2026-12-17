@@ -1,6 +1,5 @@
 module
 
-public import LeanIntent.Record
 public import NoCommentsSpecification.Types
 
 @[expose] public section

@@ -2,8 +2,6 @@ module
 
 public import LeanIntent.Implementation
 public import NoCommentsSpecification.Deliverables
-public import NoCommentsSpecification.Refinement.Core
-public import NoCommentsSpecification.Refinement.Config
 public import NoCommentsSpecification.Refinement.Ratchet
 
 @[expose] public section
