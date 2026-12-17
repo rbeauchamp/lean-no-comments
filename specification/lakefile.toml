@@ -6,12 +6,12 @@ lintDriverArgs = ["standard-logical"]
 [[require]]
 name = "lean-intent"
 git = "https://github.com/rbeauchamp/lean-intent"
-rev = "v0.7.0"
+rev = "8fcf39512df43aa5dc0d4be5ff21fff7c8e1fbf4"
 
 [[require]]
 name = "regula"
 git = "https://github.com/rbeauchamp/regula"
-rev = "v0.17.3"
+rev = "774da19d9d82dfee3e8413f70e3b2dbe42c85bd5"
 
 [[require]]
 name = "lean-no-comments"

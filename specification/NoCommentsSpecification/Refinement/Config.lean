@@ -325,7 +325,7 @@ theorem dropEnd_one_eq_dropLast (s : String) (hs : (s.toList.getLast? == some '/
   have hlast : ∃ ys, s.toList = ys ++ ['/'] := List.getLast?_eq_some_iff.mp (beq_iff_eq.mp hs)
   rcases hlast with ⟨ys, hys⟩
   apply String.ext
-  have h1 : (s.dropEnd 1).toString = (s.dropEnd 1).copy := rfl
+  have h1 : (s.dropEnd 1).toString = (s.dropEnd 1).copy := by rw [String.Slice.toString_eq]
   rw [h1, String.toList_copy_dropEnd, String.toList_ofList, hys]
   simp
 
@@ -1894,7 +1894,7 @@ theorem matchWorkspace_eq (w : NoComments.Config.WorkspaceConfig) (relPath : Str
           String.ofList (relPath.toList.drop (w.dir.toList ++ ['/']).length) := by
         apply String.ext
         have hslice : (relPath.drop (w.dir ++ "/").length).toString =
-            (relPath.drop (w.dir ++ "/").length).copy := rfl
+            (relPath.drop (w.dir ++ "/").length).copy := by rw [String.Slice.toString_eq]
         have hlen : (w.dir ++ "/").length = (w.dir.toList ++ ['/']).length := by
           rw [← String.length_toList, String.toList_append]
           rfl

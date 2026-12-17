@@ -7,18 +7,18 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        V="4.36.0"
+        V="4.37.1"
         TOOLCHAIN="$(tr -d '[:space:]' < lean-toolchain)"
         [ "$TOOLCHAIN" = "leanprover/lean4:v$V" ] || { echo "unexpected lean-toolchain '$TOOLCHAIN'; expected 'leanprover/lean4:v$V' and matching checksums" >&2; exit 1; }
         OS="$(uname -s)"
         ARCH="$(uname -m)"
         if [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ]; then
           PKG="lean-$V-linux"
-          SHA="92a996be487b48e1c2f2985be6b150490475c94d02f5a5e26665a9dab780902a"
+          SHA="989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c"
           SUM_CMD=(sha256sum --check)
         elif [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
           PKG="lean-$V-darwin_aarch64"
-          SHA="35ea8a8eba3d014feb16414610454322f6aad7679f8f0d9f09fb63754bb16e39"
+          SHA="9a8b6e4ada5a92736a48dbb841fe7ce8a87a716adaa1b55cf84734e6c73f409d"
           SUM_CMD=(shasum -a 256 -c)
         else
           echo "unsupported runner $OS/$ARCH" >&2

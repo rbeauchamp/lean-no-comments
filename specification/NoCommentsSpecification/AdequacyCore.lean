@@ -1,9 +1,7 @@
 module
 
-public import LeanIntent.Degenerate
 public import LeanIntent.TrivialWitnesses
 public import LeanIntent.Progress
-public import Std.Data.HashMap.Lemmas
 public import NoCommentsSpecification.Healthy
 public import NoCommentsSpecification.CoreRecords
 import all Init.Prelude
@@ -95,7 +93,7 @@ theorem tokenSafe_emptyCtx : TokenSafe emptyCtx .missing "x" ' ' := by
 theorem tokenUnsafe_check : TokenRefusal emptyCtx .missing "--" ' ' := by
   refine TokenRefusal.openerInRaw ?_ ?_ containsOpener_dash
   · simp [literalToken]
-  · simp [registeredSymbol]
+  · rfl
 
 theorem token_healthy_nonempty : ∃ ctx tok raw next, Healthy.Token ctx tok raw next := by
   refine ⟨emptyCtx, .missing, "x", ' ', ?_⟩
@@ -423,7 +421,7 @@ theorem checkToken_o3 : O3 checkTokenRecord := by
     have hts := h emptyCtx .missing "--" ' ' 0 rfl
     rcases hts with h1 | h1 | ⟨hno, _⟩
     · simp [literalToken] at h1
-    · simp [registeredSymbol] at h1
+    · cases h1
     · rw [containsOpener_dash] at hno; contradiction
   rcases List.mem_cons.mp hc with rfl | hc
   · refine ⟨fun _ _ _ _ _ => .error "always", fun h => ?_⟩
@@ -500,7 +498,7 @@ theorem checkToken_not_o5_eq : ¬ O5 checkTokenRecord .eq := by
     intro h
     rcases h with h1 | h1 | ⟨h1, _⟩
     · simp [literalToken] at h1
-    · simp [registeredSymbol] at h1
+    · cases h1
     · rw [containsOpener_dash] at h1; contradiction
   simp [hns] at hdiff
 
@@ -512,7 +510,7 @@ theorem checkToken_interim_const_fails :
     have hts := hm.2 _ List.mem_cons_self emptyCtx .missing "--" ' ' 0 rfl
     rcases hts with h1 | h1 | ⟨h1, _⟩
     · simp [literalToken] at h1
-    · simp [registeredSymbol] at h1
+    · cases h1
     · rw [containsOpener_dash] at h1; contradiction
   | error msg =>
     have htr := hm.2 _ (List.mem_cons_of_mem _ List.mem_cons_self) emptyCtx .missing "x" ' ' 0 msg rfl

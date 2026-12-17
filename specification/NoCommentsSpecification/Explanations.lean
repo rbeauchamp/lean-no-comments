@@ -1,12 +1,6 @@
 module
 
-public import LeanIntent.Explain
-public import NoCommentsSpecification.CoreRecords
-public import NoCommentsSpecification.ConfigRecords
-public import NoCommentsSpecification.RatchetRecords
-public import NoCommentsSpecification.AdequacyCore
 public import NoCommentsSpecification.AdequacyCollect
-public import NoCommentsSpecification.AdequacyConfig
 public import NoCommentsSpecification.AdequacyRatchet
 
 @[expose] public section

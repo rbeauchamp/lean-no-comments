@@ -351,7 +351,7 @@ def checkRequiredMembership (built : Array Name)
     unless foundThms.length == expectedThms.length do
       throwError "required theorem count mismatch under {reqName}: expected {expectedThms.length}, got {foundThms.length}"
 
-def expectedAxiomTargets : Nat := 1326
+def expectedAxiomTargets : Nat := 1366
 
 def specCheckTargets (env : Environment) : List Name :=
   env.constants.fold (init := []) fun acc n ci =>

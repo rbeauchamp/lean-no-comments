@@ -3,8 +3,6 @@ module
 import all Init.Data.Nat.ToString
 import all Init.Meta.Defs
 public import LeanIntent.Refinement
-public import Std.Data.HashMap.Lemmas
-public import NoComments.Core
 public import NoCommentsSpecification.CoreRecords
 
 @[expose] public section

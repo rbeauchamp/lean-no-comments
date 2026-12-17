@@ -1,10 +1,5 @@
 module
 
-public import LeanIntent.Obligations
-public import LeanIntent.Pairs
-public import LeanIntent.Progress
-public import Std.Data.HashMap.Lemmas
-public import NoCommentsSpecification.Healthy
 public import NoCommentsSpecification.RatchetRecords
 public import NoCommentsSpecification.AdequacyCore
 public import NoCommentsSpecification.AdequacyConfig

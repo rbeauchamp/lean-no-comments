@@ -2,8 +2,6 @@ module
 
 import all Lean.Data.Json.Basic
 import all NoComments.RatchetCore
-public import LeanIntent.Refinement
-public import Std.Data.HashMap.Lemmas
 public import NoCommentsSpecification.RatchetRecords
 public import NoCommentsSpecification.Refinement.Core
 public import NoCommentsSpecification.Refinement.Config
