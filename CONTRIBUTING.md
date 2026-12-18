@@ -1,6 +1,6 @@
 # Contributing to `lean-no-comments`
 
-Contributions are welcome, including from AI agents directed by contributors. Read [SPEC.md](SPEC.md) for architecture, configuration, CLI behavior, and TCB boundaries, [AGENTS.md](AGENTS.md) for coding-agent workflow rules, and follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) in all interactions. Contributions are submitted under the [MIT License](LICENSE).
+Contributions are welcome, including from AI agents directed by contributors. Read [INTENT.md](INTENT.md) for project mission and Radical Simplicity principles, [SPEC.md](SPEC.md) for architecture, configuration, CLI behavior, and TCB boundaries, [AGENTS.md](AGENTS.md) for coding-agent workflow rules, and follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) in all interactions. Contributions are submitted under the [MIT License](LICENSE).
 
 ## Vulnerability Disclosure
 
@@ -47,8 +47,9 @@ To prevent prose duplication and drift across releases, each documentation file 
 
 | File | Authoritative Scope (SSOT) |
 | :--- | :--- |
+| [INTENT.md](INTENT.md) | Project mission and Radical Simplicity principles |
 | [README.md](README.md) | Plain-English landing overview, one-command binary install and updating, default `no-comments init` / `no-comments check` and GitHub Action usage, and outbound links |
-| [SPEC.md](SPEC.md) | Mission and ratchet diagram, Trusted Computing Base (`NoCommentsCore` vs. `NoCommentsCLI`), `.no-comments.json` schema, coverage and worker-isolation rules, full CLI reference, GitHub Action reference, 2-PR bootstrap workflow, pinned install and source build, skill integration, and acknowledgments |
+| [SPEC.md](SPEC.md) | Authoritative technical specification below `INTENT.md`: ratchet diagram, Trusted Computing Base (`NoCommentsCore` vs. `NoCommentsCLI`), `.no-comments.json` schema, coverage and worker-isolation rules, full CLI reference, GitHub Action reference, 2-PR bootstrap workflow, pinned install and source build, skill integration, and acknowledgments |
 | [specification/README.md](specification/README.md) | Isolated `NoCommentsSpecification` `lean-intent` package architecture, contract/refinement index, blind comparison summary, and `spec-check` audit invariants |
 | [specification/confirmation.md](specification/confirmation.md) | Owner confirmation record (historical `OwnersLog` retirement pointer) and delegated specification decisions |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Deductive and formal engineering standards, architecture purity and zero-test/zero-comment policies, local verification commands, PR/commit rules, and this documentation ownership map |

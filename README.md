@@ -6,7 +6,7 @@ A comment checker for Lean 4 repositories that stops stale, redundant, and excus
 
 ## Overview
 
-Comments in formal codebases often repeat what types and proofs already say, excuse weak designs, or drift out of date as code evolves. Simple text searches trip over comment markers inside strings, while an instant full ban blocks existing repositories from getting started. This tool parses every tracked source file with Lean's real parser and enforces a downward-only comment ratchet backed by a formally proved decision core (see the [full specification](SPEC.md) for details):
+Simple text searches trip over comment markers inside strings, while an instant full ban blocks existing repositories from getting started. This tool parses every tracked source file with Lean's real parser and enforces a downward-only comment ratchet backed by a formally proved decision core (see [project intent](INTENT.md) for mission and governing principles, and the [full specification](SPEC.md) for details):
 
 - **Parser-accurate:** Detects all four Lean comment forms while ignoring strings and literals.
 - **Adopt on day one:** Locks your current comment baseline immediately, blocks any pull request that adds comments or weakens the baseline, and lets you remove older comments incrementally.
@@ -43,6 +43,7 @@ See [SPEC.md](SPEC.md#cli-reference) for the full CLI reference, `.no-comments.j
 
 ## Learn More & License
 
+- Project intent, mission, and Radical Simplicity: [INTENT.md](INTENT.md)
 - Full specification, Trusted Computing Base, `.no-comments.json` schema, CLI reference, GitHub Action inputs, 2-PR bootstrap workflow, and source build: [SPEC.md](SPEC.md)
 - Companion comment-draining agent skill: [`/delete-comment`](skills/delete-comment/SKILL.md)
 - Isolated formal specification and owner confirmation record: [specification/README.md](specification/README.md) · [specification/confirmation.md](specification/confirmation.md)

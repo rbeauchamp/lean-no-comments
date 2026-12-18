@@ -1,10 +1,6 @@
 # `lean-no-comments` Technical Specification
 
-This specification defines the mission, Trusted Computing Base (TCB), `.no-comments.json` configuration schema, coverage and fail-closed worker-isolation rules, CLI reference, reusable GitHub Action, 2-PR bootstrap workflow, installation and source build, and skill integration for `lean-no-comments` (`leanprover/lean4:v4.37.1`). For a plain-English overview and one-command installation, see [README.md](README.md#overview).
-
-## Mission
-
-Comments in Lean 4 codebases tend to drift into three failure modes: restating what the type or proof already expresses, apologizing for weak abstractions instead of fixing them, or drifting out of sync while code and theorems evolve. Rather than waiting for a massive rewrite day, `no-comments` locks the baseline in place immediately—freezing total comments and distinct comment lines across every tracked `.lean` file—and pairs that enforcement with the repeatable [`/delete-comment`](skills/delete-comment/SKILL.md) skill to drive legacy comment counts monotonically toward zero.
+This specification defines the Trusted Computing Base (TCB), `.no-comments.json` configuration schema, coverage and fail-closed worker-isolation rules, CLI reference, reusable GitHub Action, 2-PR bootstrap workflow, installation and source build, and skill integration for `lean-no-comments` (`leanprover/lean4:v4.37.1`), below [`INTENT.md`](INTENT.md) (which states the project's mission and Radical Simplicity principles). For a plain-English overview and one-command installation, see [README.md](README.md#overview).
 
 <figure>
 <p align="center">
