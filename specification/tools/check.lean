@@ -794,8 +794,7 @@ def analyzeRootEnv (env : Environment)
           | .str parent s => if s.startsWith "_simp_" then parent else c
           | _ => c
         let mut acc := acc
-        if let some jIdx := env.getModuleIdxFor? c then
-          let j := jIdx.toNat
+        if let some j := env.constants.map₁.findConstModIdxCached? c then
           let k' := { k with isMeta := k.isMeta && !isDeclMeta' env c }
           if j != i then
             acc := acc.insert k' j

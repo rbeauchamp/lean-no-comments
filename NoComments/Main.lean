@@ -10,7 +10,7 @@ import NoComments.Worker
 
 open NoComments
 
-private def toolVersion : String := "0.7.0"
+private def toolVersion : String := "0.7.1"
 
 private inductive CheckTarget where
   | full (bootstrap : Bool)

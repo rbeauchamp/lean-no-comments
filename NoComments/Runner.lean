@@ -565,9 +565,9 @@ private def isCoreModuleName (m : Lean.Name) : Bool :=
   (`Init).isPrefixOf m || (`Std).isPrefixOf m || (`Lean).isPrefixOf m
 
 private def moduleOfName? (env : Lean.Environment) (n : Lean.Name) : Option Lean.Name :=
-  env.getModuleIdxFor? n |>.bind fun idx =>
-    if h : idx.toNat < env.header.modules.size then
-      some env.header.modules[idx.toNat].module
+  env.constants.map₁.findConstModIdxCached? n |>.bind fun idx =>
+    if h : idx < env.header.modules.size then
+      some env.header.modules[idx].module
     else
       none
 

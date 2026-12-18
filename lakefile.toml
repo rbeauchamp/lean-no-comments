@@ -6,7 +6,7 @@ lintDriverArgs = ["standard-logical"]
 [[require]]
 name = "regula"
 git = "https://github.com/rbeauchamp/regula"
-rev = "774da19d9d82dfee3e8413f70e3b2dbe42c85bd5"
+rev = "v0.20.1"
 
 [leanOptions]
 autoImplicit = false

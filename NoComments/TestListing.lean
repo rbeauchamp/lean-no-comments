@@ -64,6 +64,8 @@ structure CheckResult where
   [``Lean.Parser.Command.eval,
    ``Lean.Parser.Command.evalBang,
    ``Lean.Elab.Html.htmlCmd,
+   ``Lean.PostprocessTraces.postprocessTracesCmd,
+   ``Lean.PostprocessTraces.postprocessStoredTracesCmd,
    ``Lean.Parser.Command.guardCmd,
    ``Lean.guardMsgsCmd,
    ``Lean.guardPanicCmd,
@@ -159,6 +161,8 @@ end
   k = ``Lean.Parser.Command.eval ∨
   k = ``Lean.Parser.Command.evalBang ∨
   k = ``Lean.Elab.Html.htmlCmd ∨
+  k = ``Lean.PostprocessTraces.postprocessTracesCmd ∨
+  k = ``Lean.PostprocessTraces.postprocessStoredTracesCmd ∨
   k = ``Lean.Parser.Command.guardCmd ∨
   k = ``Lean.guardMsgsCmd ∨
   k = ``Lean.guardPanicCmd ∨
