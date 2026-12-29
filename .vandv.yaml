@@ -1,0 +1,98 @@
+# Validation configuration for rbeauchamp/lean-no-comments.
+# Effective once merged to main; governs subsequent validation runs on the default branch.
+#
+# Memory bounds: measured on macOS arm64 with /usr/bin/time -l on 2026-11-21:
+# - `lake env lean --load-dynlib="$lib" --run NoComments/TestListing.lean`
+#   peaked at 2.42 GiB resident (2,601,025,536 B in 1.74 s real).
+# - `./.lake/build/bin/no-comments check` peaked at 1.33 GiB resident (1,429,356,544 B in 3.91 s real).
+# `heavy_steps.verify.memory` reserves 8GiB for the full build, `lake lint`, self-check, and listing.
+#
+# `no_ci` stays unset because `.github/workflows/ci.yml` reports required pull-request checks.
+
+allow_repo_commands: true
+
+commands:
+  verify: |
+    set -eu
+    lake build --wfail
+    env -u REGULA_FULL lake lint
+    lake build --wfail NoCommentsCLI
+    lake build --wfail no-comments
+    (
+      cd specification
+      lake build --wfail
+      env -u REGULA_FULL lake lint
+      lake build spec-check --wfail
+      lake exe spec-check
+    )
+    ./.lake/build/bin/no-comments check
+    libdir="$(lean --print-libdir)"
+    lib="$libdir/libLake_shared.dylib"
+    [ -e "$lib" ] || lib="$libdir/libLake_shared.so"
+    [ -e "$lib" ] || { echo "missing libLake_shared under $libdir" >&2; exit 1; }
+    lake env lean -DwarningAsError=true --load-dynlib="$lib" --run NoComments/TestListing.lean --check
+
+verify:
+  instructions: |
+    `lean-no-comments` establishes core comment extraction, token-boundary safety, byte coverage,
+    distinct line counting, multiset monotonicity, `.no-comments.json` parsing/classification, and
+    ratchet parsing/sync/monotonicity checks in `NoCommentsCore` (`NoComments.Core`, `NoComments.Config`,
+    `NoComments.RatchetCore`) through kernel-checked proofs in `NoComments/Core.lean` and
+    end-to-end refinement proofs against the 17 `LeanIntent` records in `specification/` (`NoCommentsSpecification`,
+    checked under `lake lint`, `lake exe spec-check`), plus self-enforcement via `./.lake/build/bin/no-comments check`
+    across both root and `specification/`.
+    Decide each claim by what it alters:
+    1. Drive `./.lake/build/bin/no-comments` directly on a temporary Git checkout under an ignored task-owned
+       directory inside the worktree such as `build/` (and remove the temporary checkout afterward) when a
+       change alters CLI flag parsing, IO config/ratchet loading, git/ratchet resolution, Lake workspace setup,
+       or multi-process worker behavior in `NoCommentsCLI` / `NoComments.Main`. Report exit code and observed output cleanly.
+    2. Do not invent live test runs for pure proof or specification changes covered by kernel proofs, `lake build --wfail`,
+       `lake lint`, and `lake exe spec-check` in root or `specification/`, or for documentation/policy/CI metadata changes (`no-surface`).
+  no_surface: proceed
+  # Deterministic fast-path for pure specification proofs and plain Markdown docs: skips the LLM
+  # Verify analyzer turn once `commands.verify` passes cleanly and every changed file is a canonical
+  # 100644 regular file matching `allow_paths` (preserving `verify.tests_as_evidence` listing checks).
+  # Rationale for `require_reason: true`: `commands.verify` exhaustively runs `lake build --wfail`,
+  # `lake lint`, `specification/` `lake build --wfail`/`lake lint`/`spec-check`,
+  # `./.lake/build/bin/no-comments check`, and `NoComments/TestListing.lean --check` over
+  # `specification/NoCommentsSpecification/`, and the allowlisted Markdown docs have no runtime
+  # execution surface; executing core/CLI code (`NoComments/**`), `specification/tools/**`, and
+  # build/CI/config files stay outside `allow_paths` and continue running full LLM Verify.
+  # Honored only from the trusted default-branch copy of this file.
+  no_surface_fast_path:
+    mode: exhaustive-deterministic
+    allow_paths:
+      - specification/NoCommentsSpecification/**/*.lean
+      - specification/NoCommentsSpecification.lean
+      - specification/README.md
+      - specification/confirmation.md
+      - README.md
+      - CONTRIBUTING.md
+    require_reason: true
+  tests_as_evidence:
+    policy: forbid
+    list_command: |
+      set -eu
+      libdir="$(lean --print-libdir)"
+      lib="$libdir/libLake_shared.dylib"
+      [ -e "$lib" ] || lib="$libdir/libLake_shared.so"
+      [ -e "$lib" ] || { echo "missing libLake_shared under $libdir" >&2; exit 1; }
+      vandv admit --memory 3GiB --limit "none; measured peak 2.42 GiB resident" -- lake env lean -DwarningAsError=true --load-dynlib="$lib" --run NoComments/TestListing.lean
+
+# Deterministic linting (`--wfail`, root and `specification/` Regula `lake lint`, `spec-check`,
+# `./.lake/build/bin/no-comments check`, and `NoComments/TestListing.lean --check`) is owned by
+# `commands.verify` above. Setting `lint.covered_by_verify: true` (read only from the trusted
+# default branch) keeps the document step doc-only and skips agent-driven lint without faking
+# `commands.lint`, while leaving `commands.verify` intact and still running any machine-local
+# `lint.additional` checks if configured.
+lint:
+  covered_by_verify: true
+
+pr:
+  template: .github/pull_request_template.md
+  appendix: minimal
+
+heavy_steps:
+  verify:
+    memory: 8GiB
+    limit: none; measured TestListing 2.42 GiB and no-comments check 1.33 GiB
