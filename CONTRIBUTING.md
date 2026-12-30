@@ -1,6 +1,6 @@
 # Contributing to `lean-no-comments`
 
-Contributions are welcome, including from AI agents directed by contributors. Read [INTENT.md](INTENT.md) for project mission and Radical Simplicity principles, [SPEC.md](SPEC.md) for architecture, configuration, CLI behavior, and TCB boundaries, [AGENTS.md](AGENTS.md) for coding-agent workflow rules, and follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) in all interactions. Contributions are submitted under the [MIT License](LICENSE).
+Contributions are welcome, including from AI agents directed by contributors. Read [INTENT.md](INTENT.md) for project intent and Radical Simplicity principles, [SPEC.md](SPEC.md) for architecture, configuration, CLI behavior, and TCB boundaries, [AGENTS.md](AGENTS.md) for coding-agent workflow rules, and follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) in all interactions. Contributions are submitted under the [MIT License](LICENSE).
 
 ## Vulnerability Disclosure
 
@@ -14,7 +14,7 @@ Report potential soundness defects, uncounted comments, coverage gaps, or ratche
 - **Design and attack first:** Record which enforcement rung each invariant reaches and why no higher rung is available; confirm Lean, Lake, parser, and Git capabilities directly from source or documentation rather than assuming. Define every guarded boundary by its closed class (every constructor, token/comment form, refusal cause, and failure mode), never by a remembered list. Attack every design before coding with adversarial inputs, paths, configs, and syntax trees until no counterexample remains.
 - **Guard-removal caller-route derivation:** Before removing or narrowing any guard or refusal, derive everything it refused across every route through the owning system (all callers, configuration fields, CLI subcommands and flags, and worker execution modes), not only the motivating examples. State in the pull request description what now happens on each route: refused by another contract, moved outside the published contract with its consequence documented, or fixed in the same change. A precondition is insufficient if breaching it requires no attacker and yields a wrong result under exit `0` — a wrong result under a success exit code is never cheap or exempt under the cost bound.
 - **Proof-to-execution linkage and proof economy:** Connect proofs directly to shipped executable definitions (`NoCommentsCore` bound through `LeanIntent.Implementation` and compiled IR reachability from `no-comments` through `LeanIntent.Execution`) rather than independent shadow models, and distinguish kernel-checked theorems from unproved `NoCommentsCLI` and external TCB assumptions ([SPEC.md](SPEC.md#trusted-computing-base-tcb), [specification/README.md](specification/README.md)). Apply proof economy: prefer structural and analytic arguments over brute-force enumeration or certified re-execution, weighing both initial and recurring verification costs, and choose the simplest sound proof without unnecessary proof volume. Report evidence honestly (machine-checked, argued from source, observed, assumed, or open), read every affected module and relevant source in full, and report any unreadable source immediately rather than guessing.
-- **3-part defect closure:** Close every defect by fixing the instance, closing the entire defect class at the highest practical rung within the cost bound (never merely preserving a single sample as a test), and fixing the upstream check, specification, or instruction link that let it pass undetected, recording `# Mission accounting` and `# Root cause` under [`.github/pull_request_template.md`](.github/pull_request_template.md).
+- **3-part defect closure:** Close every defect by fixing the instance, closing the entire defect class at the highest practical rung within the cost bound (never merely preserving a single sample as a test), and fixing the upstream check, specification, or instruction link that let it pass undetected, recording `# Intent accounting` and `# Root cause` under [`.github/pull_request_template.md`](.github/pull_request_template.md).
 
 ## Architecture & Purity Rules
 
@@ -47,7 +47,7 @@ To prevent prose duplication and drift across releases, each documentation file 
 
 | File | Authoritative Scope (SSOT) |
 | :--- | :--- |
-| [INTENT.md](INTENT.md) | Project mission and Radical Simplicity principles |
+| [INTENT.md](INTENT.md) | Project intent and Radical Simplicity principles |
 | [README.md](README.md) | Plain-English landing overview, one-command binary install and updating, default `no-comments init` / `no-comments check` and GitHub Action usage, and outbound links |
 | [SPEC.md](SPEC.md) | Authoritative technical specification below `INTENT.md`: ratchet diagram, Trusted Computing Base (`NoCommentsCore` vs. `NoCommentsCLI`), `.no-comments.json` schema, coverage and worker-isolation rules, full CLI reference, GitHub Action reference, 2-PR bootstrap workflow, pinned install and source build, skill integration, and acknowledgments |
 | [specification/README.md](specification/README.md) | Isolated `NoCommentsSpecification` `lean-intent` package architecture, contract/refinement index, blind comparison summary, and `spec-check` audit invariants |
@@ -60,7 +60,7 @@ To prevent prose duplication and drift across releases, each documentation file 
 
 ## Pull Requests & Commits
 
-- Use the four top-level headings of [`.github/pull_request_template.md`](.github/pull_request_template.md) (`# Mission accounting`, `# Decisions`, `# Accepted risk`, `# Root cause`). Keep every paragraph and list item on a single line without hard wrapping.
+- Use the four top-level headings of [`.github/pull_request_template.md`](.github/pull_request_template.md) (`# Intent accounting`, `# Decisions`, `# Accepted risk`, `# Root cause`). Keep every paragraph and list item on a single line without hard wrapping.
 - Pull requests are squash-merged onto `main` using the exact PR title and body (so GitHub does not synthesize co-author trailers) after passing local validation (`.vandv.yaml` via `vandv run`) and GitHub CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)); `main` refuses direct pushes, force-pushes, and commits without a verified GPG signature, and requires CI checks alongside CodeQL to pass on the exact head commit.
 - Title PRs and commits using [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`, etc.; release versioning follows [SemVer](https://semver.org/)), sign commits with GPG, include zero AI co-author lines, and keep public text free of private repository, internal tool, internal coordination, or local filesystem path names.
 - Pull requests automatically request review from `@rbeauchamp` via [`.github/CODEOWNERS`](.github/CODEOWNERS) (`* @rbeauchamp`).

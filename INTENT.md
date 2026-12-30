@@ -1,8 +1,8 @@
 # `lean-no-comments` — Project Intent
 
-Owner intent, mission, and governing simplicity principles for `rbeauchamp/lean-no-comments`. See [`README.md`](README.md) for the plain-English overview and quick install, [`SPEC.md`](SPEC.md) for the technical specification and Trusted Computing Base, [`specification/README.md`](specification/README.md) for the isolated formal specification, [`specification/confirmation.md`](specification/confirmation.md) for the owner's confirmation record, and [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) for contributor, purity, and verification rules.
+Owner intent and governing simplicity principles for `rbeauchamp/lean-no-comments`. See [`README.md`](README.md) for the plain-English overview and quick install, [`SPEC.md`](SPEC.md) for the technical specification and Trusted Computing Base, [`specification/README.md`](specification/README.md) for the isolated formal specification, [`specification/confirmation.md`](specification/confirmation.md) for the owner's confirmation record, and [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) for contributor, purity, and verification rules.
 
-## Mission
+## Intent
 
 Comments in Lean 4 codebases tend to drift into three failure modes: restating what the type or proof already expresses, apologizing for weak abstractions instead of fixing them, or drifting out of sync while code and theorems evolve. Rather than waiting for a massive rewrite day, `no-comments` locks the baseline in place immediately—freezing total comments and distinct comment lines across every tracked `.lean` file—and pairs that enforcement with the repeatable [`/delete-comment`](skills/delete-comment/SKILL.md) skill to drive legacy comment counts monotonically toward zero.
 
