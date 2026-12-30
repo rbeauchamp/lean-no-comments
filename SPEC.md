@@ -1,6 +1,6 @@
 # `lean-no-comments` Technical Specification
 
-This specification defines the Trusted Computing Base (TCB), `.no-comments.json` configuration schema, coverage and fail-closed worker-isolation rules, CLI reference, reusable GitHub Action, 2-PR bootstrap workflow, installation and source build, and skill integration for `lean-no-comments` (`leanprover/lean4:v4.37.1`), below [`INTENT.md`](INTENT.md) (which states the project's mission and Radical Simplicity principles). For a plain-English overview and one-command installation, see [README.md](README.md#overview).
+This specification defines the Trusted Computing Base (TCB), `.no-comments.json` configuration schema, coverage and fail-closed worker-isolation rules, CLI reference, reusable GitHub Action, 2-PR bootstrap workflow, installation and source build, and skill integration for `lean-no-comments` (`leanprover/lean4:v4.37.1`), below [`INTENT.md`](INTENT.md) (which states the project's intent and Radical Simplicity principles). For a plain-English overview and one-command installation, see [README.md](README.md#overview).
 
 <figure>
 <p align="center">
