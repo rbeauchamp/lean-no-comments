@@ -1,6 +1,19 @@
+# Weekly automated updates for SHA-pinned GitHub Actions.
+# Cooldown waits 7 days on routine updates (security updates remain immediate).
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    reviewers:
+      - "rbeauchamp"
+    commit-message:
+      prefix: "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

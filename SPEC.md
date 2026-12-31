@@ -1,6 +1,6 @@
 # `lean-no-comments` Technical Specification
 
-This specification defines the Trusted Computing Base (TCB), `.no-comments.json` configuration schema, coverage and fail-closed worker-isolation rules, CLI reference, reusable GitHub Action, 2-PR bootstrap workflow, installation and source build, and skill integration for `lean-no-comments` (`leanprover/lean4:v4.37.1`), below [`INTENT.md`](INTENT.md) (which states the project's intent and Radical Simplicity principles). For a plain-English overview and one-command installation, see [README.md](README.md#overview).
+This specification defines the Trusted Computing Base (TCB), `.no-comments.json` configuration schema, coverage and fail-closed worker-isolation rules, CLI reference, reusable GitHub Action, 2-PR bootstrap workflow, installation and source build, and skill integration for `lean-no-comments` (`leanprover/lean4:v4.37.1`), below [`INTENT.md`](INTENT.md) (which states the project's intent and Radical Simplicity principles). For a plain-English overview and quick verified installation, see [README.md](README.md#overview).
 
 <figure>
 <p align="center">
@@ -165,20 +165,33 @@ TARGET="linux-x86_64" # or darwin-arm64
 VERSION="<latest-release-tag>" # e.g. vX.Y.Z from https://github.com/rbeauchamp/lean-no-comments/releases/latest
 BASE_URL="https://github.com/rbeauchamp/lean-no-comments/releases/download/${VERSION}"
 
-curl -fsSLO "${BASE_URL}/no-comments-${TARGET}" &&
-curl -fsSLO "${BASE_URL}/no-comments-${TARGET}.sha256" &&
+curl -fsSLO --proto '=https' --tlsv1.2 "${BASE_URL}/no-comments-${TARGET}" &&
+curl -fsSLO --proto '=https' --tlsv1.2 "${BASE_URL}/no-comments-${TARGET}.sha256" &&
 SUM_LINE="$(LC_ALL=C awk -v f="no-comments-${TARGET}" '
   NR == 1 && length($0) == 66 + length(f) && substr($0, 65) == "  " f && substr($0, 1, 64) ~ /^[0-9a-f]+$/ { line = $0; next }
   { bad = 1 }
   END { if (NR != 1 || bad) exit 1; print line }
 ' "no-comments-${TARGET}.sha256")" &&
 if command -v sha256sum >/dev/null 2>&1; then
-  printf '%s\n' "${SUM_LINE}" | sha256sum -c -
+  printf '%s\n' "${SUM_LINE}" | sha256sum --check --strict -
 else
   printf '%s\n' "${SUM_LINE}" | shasum -a 256 -c -
 fi &&
 chmod +x "no-comments-${TARGET}" &&
 ./"no-comments-${TARGET}" --version
+```
+
+### SLSA Build-Provenance Verification
+
+Releases built with the attested release workflow emit SLSA build provenance via `actions/attest-build-provenance` for each shipped binary and `.sha256` sidecar. Verify provenance against the exact release tag and GitHub-hosted release workflow before installing:
+
+```sh
+gh attestation verify "no-comments-${TARGET}" \
+  --repo rbeauchamp/lean-no-comments \
+  --signer-workflow rbeauchamp/lean-no-comments/.github/workflows/release.yml \
+  --source-ref "refs/tags/${VERSION}" \
+  --hostname github.com \
+  --deny-self-hosted-runners
 ```
 
 ### Build from Source

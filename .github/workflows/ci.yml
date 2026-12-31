@@ -4,13 +4,19 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
     name: Build, Verify Proofs & Self-Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -24,37 +30,72 @@ jobs:
           persist-credentials: false
 
       - name: Ensure origin/main ref exists for merge-base check
-        shell: bash
-        run: |
-          if ! git rev-parse --verify --quiet 'origin/main^{commit}'; then
-            git fetch --no-tags origin main:refs/remotes/origin/main
-          fi
-
-      - name: Verify installer script syntax and ShellCheck
+        id: origin-main
         shell: bash
         run: |
           set -euo pipefail
+          t0="$(date -u +%s)"
+          record_timing() {
+            local t1
+            t1="$(date -u +%s)"
+            printf 'elapsed=%s\nend_epoch=%s\n' "$(( t1 - t0 ))" "$t1" >> "$GITHUB_OUTPUT"
+          }
+          trap record_timing EXIT
+          printf 'start_epoch=%s\n' "$t0" >> "$GITHUB_OUTPUT"
+          if ! git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' >/dev/null; then
+            git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          fi
+
+      - name: Verify installer script syntax, ShellCheck, and JSON manifests
+        id: script-lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          t0="$(date -u +%s)"
+          record_timing() {
+            local t1
+            t1="$(date -u +%s)"
+            printf 'elapsed=%s\nend_epoch=%s\n' "$(( t1 - t0 ))" "$t1" >> "$GITHUB_OUTPUT"
+          }
+          trap record_timing EXIT
           sh -n scripts/install.sh
           if [ "$(uname -s)" = "Linux" ] || command -v shellcheck >/dev/null 2>&1; then
             shellcheck scripts/install.sh
           fi
+          jq empty .repo-standard.json .no-comments.json comment-ratchet.json
 
       - name: Install Lean from lean-toolchain with SHA-256 verification
+        id: install-lean
         uses: ./.github/actions/install-lean
 
       - name: Build NoCommentsCore, run Regula lint, and build NoCommentsCLI and no-comments
+        id: build-core-cli
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
+          t0="$(date -u +%s)"
+          record_timing() {
+            printf 'elapsed=%s\n' "$(( $(date -u +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+          }
+          trap record_timing EXIT
+          printf 'start_epoch=%s\n' "$t0" >> "$GITHUB_OUTPUT"
           lake build --wfail
           env -u REGULA_FULL lake lint
           lake build --wfail NoCommentsCLI
           lake build --wfail no-comments
 
       - name: Build and verify isolated specification sub-package
+        id: verify-spec
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
+          t0="$(date -u +%s)"
+          record_timing() {
+            printf 'elapsed=%s\n' "$(( $(date -u +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+          }
+          trap record_timing EXIT
           cd specification
           lake build --wfail
           env -u REGULA_FULL lake lint
@@ -62,21 +103,102 @@ jobs:
           lake exe spec-check
 
       - name: Verify zero Lean comments via self-check
+        id: self-check
         shell: bash
         run: |
           set -euo pipefail
+          t0="$(date -u +%s)"
+          record_timing() {
+            printf 'elapsed=%s\n' "$(( $(date -u +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+          }
+          trap record_timing EXIT
           ./.lake/build/bin/no-comments --version
           INV_OUT="$(./.lake/build/bin/no-comments inventory)"
-          echo "$INV_OUT"
+          printf '%s\n' "$INV_OUT"
           ./.lake/build/bin/no-comments check
-          echo "$INV_OUT" | grep -q "0 comment(s), 0 line(s)"
+          grep -Fq "0 comment(s), 0 line(s)" <<< "$INV_OUT"
 
       - name: Verify zero forbidden test artifacts via TestListing
+        id: test-listing
         shell: bash
         run: |
           set -euo pipefail
+          t0="$(date -u +%s)"
+          record_timing() {
+            printf 'elapsed=%s\n' "$(( $(date -u +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+          }
+          trap record_timing EXIT
           LIBDIR="$(lean --print-libdir)"
           LIB="$LIBDIR/libLake_shared.dylib"
           [ -e "$LIB" ] || LIB="$LIBDIR/libLake_shared.so"
           [ -e "$LIB" ] || { echo "missing libLake_shared under $LIBDIR" >&2; exit 1; }
           lake env lean -DwarningAsError=true --load-dynlib="$LIB" --run NoComments/TestListing.lean --check
+
+      - name: Write per-phase timing summary
+        if: always()
+        shell: bash
+        env:
+          RUNNER_MATRIX_OS: ${{ matrix.os }}
+          ORIGIN_MAIN_OUTCOME: ${{ steps.origin-main.outcome }}
+          ORIGIN_MAIN_ELAPSED: ${{ steps.origin-main.outputs.elapsed }}
+          JOB_START_EPOCH: ${{ steps.origin-main.outputs.start_epoch }}
+          SCRIPT_LINT_OUTCOME: ${{ steps.script-lint.outcome }}
+          SCRIPT_LINT_ELAPSED: ${{ steps.script-lint.outputs.elapsed }}
+          SCRIPT_LINT_END: ${{ steps.script-lint.outputs.end_epoch }}
+          INSTALL_LEAN_OUTCOME: ${{ steps.install-lean.outcome }}
+          BUILD_START_EPOCH: ${{ steps.build-core-cli.outputs.start_epoch }}
+          BUILD_OUTCOME: ${{ steps.build-core-cli.outcome }}
+          BUILD_ELAPSED: ${{ steps.build-core-cli.outputs.elapsed }}
+          SPEC_OUTCOME: ${{ steps.verify-spec.outcome }}
+          SPEC_ELAPSED: ${{ steps.verify-spec.outputs.elapsed }}
+          SELF_CHECK_OUTCOME: ${{ steps.self-check.outcome }}
+          SELF_CHECK_ELAPSED: ${{ steps.self-check.outputs.elapsed }}
+          TEST_LISTING_OUTCOME: ${{ steps.test-listing.outcome }}
+          TEST_LISTING_ELAPSED: ${{ steps.test-listing.outputs.elapsed }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITHUB_STEP_SUMMARY:-}" ]; then
+            exit 0
+          fi
+          if [ -L "$GITHUB_STEP_SUMMARY" ] || { [ -e "$GITHUB_STEP_SUMMARY" ] && [ ! -f "$GITHUB_STEP_SUMMARY" ]; }; then
+            echo "::error::Refusing to write summary to unsuitable GITHUB_STEP_SUMMARY destination" >&2
+            exit 1
+          fi
+          fmt_dur() {
+            if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+              printf '%ss' "$1"
+            else
+              printf 'n/a'
+            fi
+          }
+          install_lean_elapsed=""
+          if [[ "${SCRIPT_LINT_END:-}" =~ ^[0-9]+$ ]] && [[ "${BUILD_START_EPOCH:-}" =~ ^[0-9]+$ ]] && [ "$BUILD_START_EPOCH" -ge "$SCRIPT_LINT_END" ]; then
+            install_lean_elapsed="$(( BUILD_START_EPOCH - SCRIPT_LINT_END ))"
+          fi
+          total_elapsed=""
+          now_epoch="$(date -u +%s)"
+          if [[ "${JOB_START_EPOCH:-}" =~ ^[0-9]+$ ]] && [ "$now_epoch" -ge "$JOB_START_EPOCH" ]; then
+            total_elapsed="$(( now_epoch - JOB_START_EPOCH ))"
+          fi
+          {
+            printf '## CI Per-Phase Timing Summary (%s)\n\n' "${RUNNER_MATRIX_OS}"
+            printf '| Phase | Outcome | Duration |\n'
+            printf '| :--- | :--- | ---: |\n'
+            printf '| Ensure \140origin/main\140 ref | \140%s\140 | \140%s\140 |\n' "${ORIGIN_MAIN_OUTCOME:-skipped}" "$(fmt_dur "${ORIGIN_MAIN_ELAPSED:-}")"
+            printf '| Script syntax, ShellCheck & JSON manifests | \140%s\140 | \140%s\140 |\n' "${SCRIPT_LINT_OUTCOME:-skipped}" "$(fmt_dur "${SCRIPT_LINT_ELAPSED:-}")"
+            printf '| Install pinned Lean toolchain | \140%s\140 | \140%s\140 |\n' "${INSTALL_LEAN_OUTCOME:-skipped}" "$(fmt_dur "${install_lean_elapsed}")"
+            printf '| Build \140NoCommentsCore\140, Regula lint, \140NoCommentsCLI\140 & \140no-comments\140 | \140%s\140 | \140%s\140 |\n' "${BUILD_OUTCOME:-skipped}" "$(fmt_dur "${BUILD_ELAPSED:-}")"
+            printf '| Build & verify \140specification/\140 (\140spec-check\140) | \140%s\140 | \140%s\140 |\n' "${SPEC_OUTCOME:-skipped}" "$(fmt_dur "${SPEC_ELAPSED:-}")"
+            printf '| Self-check (\140no-comments inventory\140 & \140check\140) | \140%s\140 | \140%s\140 |\n' "${SELF_CHECK_OUTCOME:-skipped}" "$(fmt_dur "${SELF_CHECK_ELAPSED:-}")"
+            printf '| \140TestListing.lean --check\140 | \140%s\140 | \140%s\140 |\n' "${TEST_LISTING_OUTCOME:-skipped}" "$(fmt_dur "${TEST_LISTING_ELAPSED:-}")"
+            printf '| **Total measured job duration (budget: 600s / 10m)** | **info** | **\140%s\140** |\n' "$(fmt_dur "${total_elapsed}")"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${total_elapsed:-}" =~ ^[0-9]+$ ]] && [ "$total_elapsed" -gt 600 ]; then
+            echo "::warning title=CI budget headroom (${RUNNER_MATRIX_OS})::Measured CI duration ${total_elapsed}s exceeded 600s (10m) target budget"
+          fi
+          if [[ "${BUILD_ELAPSED:-}" =~ ^[0-9]+$ ]] && [ "$BUILD_ELAPSED" -gt 360 ]; then
+            echo "::warning title=CI phase headroom (${RUNNER_MATRIX_OS})::Core/CLI build + lint phase took ${BUILD_ELAPSED}s (> 360s target headroom)"
+          fi
+          if [[ "${SPEC_ELAPSED:-}" =~ ^[0-9]+$ ]] && [ "$SPEC_ELAPSED" -gt 240 ]; then
+            echo "::warning title=CI phase headroom (${RUNNER_MATRIX_OS})::Specification build + spec-check phase took ${SPEC_ELAPSED}s (> 240s target headroom)"
+          fi
