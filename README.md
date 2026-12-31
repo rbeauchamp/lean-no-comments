@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/rbeauchamp/lean-no-comments/actions/workflows/ci.yml/badge.svg)](https://github.com/rbeauchamp/lean-no-comments/actions/workflows/ci.yml) [![Latest Release](https://img.shields.io/github/v/release/rbeauchamp/lean-no-comments)](https://github.com/rbeauchamp/lean-no-comments/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE) [![Lean 4](https://img.shields.io/badge/Lean-4-0f172a)](lean-toolchain)
 
-A comment checker for Lean 4 repositories that stops stale, redundant, and excuse comments from piling up while letting existing projects adopt a zero-comment standard on day one. Install the binary in one command, initialize your baseline in one step, and block new comments automatically while draining older ones at your own pace.
+A comment checker for Lean 4 repositories that stops stale, redundant, and excuse comments from piling up while letting existing projects adopt a zero-comment standard on day one. Download a verified prebuilt binary, initialize your baseline in one step, and block new comments automatically while draining older ones at your own pace.
 
 ## Overview
 
@@ -14,15 +14,34 @@ Simple text searches trip over comment markers inside strings, while an instant 
 
 ## Quick Install
 
-Install the SHA-256-verified prebuilt binary (`linux-x86_64` or `darwin-arm64`) with one command (see [SPEC.md](SPEC.md#installation-and-verification) to pin a digest or build from source):
+Download a pinned release binary (`linux-x86_64` or `darwin-arm64`) and its `.sha256` sidecar from [GitHub Releases](https://github.com/rbeauchamp/lean-no-comments/releases), verify the checksum before making it executable, and install it into `~/.local/bin` (see [SPEC.md](SPEC.md#installation-and-verification) for strict sidecar parsing, `scripts/install.sh` with `--sha256` pinning, SLSA provenance verification, or building from source):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/rbeauchamp/lean-no-comments/main/scripts/install.sh | sh
+VERSION="vX.Y.Z"       # pin a release tag from GitHub Releases matching your lean-toolchain
+TARGET="darwin-arm64"  # or linux-x86_64
+BASE="https://github.com/rbeauchamp/lean-no-comments/releases/download/${VERSION}"
+
+curl -fsSLO --proto '=https' --tlsv1.2 "${BASE}/no-comments-${TARGET}"
+curl -fsSLO --proto '=https' --tlsv1.2 "${BASE}/no-comments-${TARGET}.sha256"
+shasum -a 256 -c "no-comments-${TARGET}.sha256"  # on Linux: sha256sum --check --strict "no-comments-${TARGET}.sha256"
+```
+
+On releases published with SLSA build-provenance attestations, also verify provenance with [`gh attestation verify`](SPEC.md#slsa-build-provenance-verification), then install the verified binary:
+
+```sh
+gh attestation verify "no-comments-${TARGET}" \
+  --repo rbeauchamp/lean-no-comments \
+  --signer-workflow rbeauchamp/lean-no-comments/.github/workflows/release.yml \
+  --source-ref "refs/tags/${VERSION}" \
+  --hostname github.com \
+  --deny-self-hosted-runners
+
+install -d "${HOME}/.local/bin" && install -m 0755 "no-comments-${TARGET}" "${HOME}/.local/bin/no-comments"
 ```
 
 ### Updating
 
-Re-run the same installer command above to verify and install the latest release from [GitHub Releases](https://github.com/rbeauchamp/lean-no-comments/releases) (matching your repository's `lean-toolchain`).
+Repeat the pinned download and verification steps above with the new release tag from [GitHub Releases](https://github.com/rbeauchamp/lean-no-comments/releases) (matching your repository's `lean-toolchain`), or run a locally checked-out copy of [`scripts/install.sh`](scripts/install.sh) with `--version` and `--sha256`.
 
 ## Usage
 

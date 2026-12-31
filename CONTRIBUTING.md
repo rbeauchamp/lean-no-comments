@@ -48,7 +48,7 @@ To prevent prose duplication and drift across releases, each documentation file 
 | File | Authoritative Scope (SSOT) |
 | :--- | :--- |
 | [INTENT.md](INTENT.md) | Project intent and Radical Simplicity principles |
-| [README.md](README.md) | Plain-English landing overview, one-command binary install and updating, default `no-comments init` / `no-comments check` and GitHub Action usage, and outbound links |
+| [README.md](README.md) | Plain-English landing overview, verified binary install and updating, default `no-comments init` / `no-comments check` and GitHub Action usage, and outbound links |
 | [SPEC.md](SPEC.md) | Authoritative technical specification below `INTENT.md`: ratchet diagram, Trusted Computing Base (`NoCommentsCore` vs. `NoCommentsCLI`), `.no-comments.json` schema, coverage and worker-isolation rules, full CLI reference, GitHub Action reference, 2-PR bootstrap workflow, pinned install and source build, skill integration, and acknowledgments |
 | [specification/README.md](specification/README.md) | Isolated `NoCommentsSpecification` `lean-intent` package architecture, contract/refinement index, blind comparison summary, and `spec-check` audit invariants |
 | [specification/confirmation.md](specification/confirmation.md) | Owner confirmation record (historical `OwnersLog` retirement pointer) and delegated specification decisions |
